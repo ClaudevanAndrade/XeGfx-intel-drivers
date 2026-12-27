@@ -540,7 +540,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     OSDeclareDefaultStructors(XeGfxIntelFramebuffer)
     // Native HDMI contribution: no automatic start; consumers arrive in PR3.
     bool fHdmiWant=false,fHdmiProfile=false,fHdmiHeld=false,fHdmiStopping=false;
-    bool fHdmiPublished=false,fHdmiMapped=false,fHdmiRegistered=false;
+    bool fHdmiPublished=false,fHdmiMapped=false,fHdmiRegistered=false,fHdmiAgdcReported=false;
     bool fHdmiPublishing=false,fHdmiPmTransition=false,fHdmiWsTransition=false;
     bool fHdmiPmWakePending=false;
     XeHDMI::Route fHdmiRoute{};XeHDMI::Result fHdmiLastResult=XeHDMI::Busy;
@@ -702,6 +702,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     }
     bool hdmiStopLocked() {
         if(fHdmiFb){fHdmiFb->retireBoot();fHdmiFb->setOnline(false);}
+        fHdmiAgdcReported=false;
         bool ok=true;
         if(fHdmiPipe.dirty){
             if(!fR||fPanelOff||fPwrState!=2)ok=false;
@@ -890,12 +891,21 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         IOLockUnlock(fPowerLock);
         return ok?kIOReturnSuccess:kIOReturnNotReady;
     }
+    IOReturn hdmiReportAgdc(IOService *who) {
+        if(!fHdmiProfile||!fPowerLock)return kIOReturnUnsupported;
+        IOLockLock(fPowerLock);
+        const bool ok=fHdmiRegistered&&!fHdmiStopping&&who&&who==fHdmiFb&&!who->isInactive()&&
+            (fHdmiState.phase==XeHdmiProfile::Prepared||fHdmiState.phase==XeHdmiProfile::Active);
+        if(ok)fHdmiAgdcReported=true;
+        IOLockUnlock(fPowerLock);
+        return ok?kIOReturnSuccess:kIOReturnNotReady;
+    }
     IOReturn hdmiActivate(IOService *who) {
         if(!fHdmiProfile||!fPowerLock)return kIOReturnUnsupported;
         IOLockLock(fPowerLock);
         IOReturn result=kIOReturnNotReady;
         do{
-            if(fHdmiState.phase!=XeHdmiProfile::Prepared||!fHdmiRegistered||who!=fHdmiFb||!fHdmiFb||!fHdmiNub||
+            if(fHdmiState.phase!=XeHdmiProfile::Prepared||!fHdmiRegistered||!fHdmiAgdcReported||who!=fHdmiFb||!fHdmiFb||!fHdmiNub||
                fHdmiFb->getPowerState()!=1||fHdmiNub->getPowerState()!=1||
                !hdmiHardwareIdle()||!fHdmiMapped||!fHdmiMemory||!fGopMap||
                fGopMap->getLength()<XeSurface::BYTES||fBasePi.activeWidth!=1920||
@@ -2738,6 +2748,8 @@ public:
         // Kernel-only, explicit lifecycle hook. Prepare returns a retained child.
         // No caller in PR2 automatically publishes or enables the second head.
         if(fn&&fn->isEqualTo("xgHDMIPrepare"))return hdmiPrepare(static_cast<IOService**>(a));
+        if(fn&&fn->isEqualTo("xgHDMIGetPrepared"))return hdmiGetPrepared(static_cast<IOService**>(a));
+        if(fn&&fn->isEqualTo("xgHDMIReportAGDC"))return hdmiReportAgdc(static_cast<IOService*>(a));
         if(fn&&fn->isEqualTo("xgHDMIActivate"))return hdmiActivate(static_cast<IOService*>(a));
         if(fn&&fn->isEqualTo("xgHDMIStop")){
             if(!fHdmiProfile||!fPowerLock||!fHdmiFb||a!=fHdmiFb)return kIOReturnUnsupported;

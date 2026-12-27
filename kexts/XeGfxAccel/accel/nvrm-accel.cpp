@@ -15,6 +15,7 @@
 #include <IOKit/pci/IOPCIDevice.h>
 #ifdef NMX_XEGFX
 #include <IOKit/graphics/IOFramebuffer.h>   // the boot framebuffer's aperture and mode
+#include "../../XeGfxIntelFB/xefb_hdmi_consumer.h"
 #endif
 #include <pexpert/pexpert.h>
 #include <libkern/OSKextLib.h>
@@ -773,9 +774,14 @@ public:
         }
         return false;
     }
-    unsigned registerPendingLocked(const char *why) {
+    unsigned registerPendingLocked(const char *why, bool hdmiOnly=false) {
         unsigned added = 0;
-        for (unsigned i = 0; i < kNvMaxFB; i++) {
+        for (unsigned i = hdmiOnly?3u:0u; i < (hdmiOnly?4u:kNvMaxFB); i++) {
+#ifdef NMX_XEGFX
+            // External head 3 is explicitly bound after the primary head;
+            // a normal registration sweep must never claim it by accident.
+            if(i==3&&!hdmiOnly)continue;
+#endif
             IOService *fb = fFBs[i];
             if (!fb) {
                 // The Intel panel (index 4, NMIntelFB) does not wait for NVIDIA heads that never publish: a machine with one
@@ -907,7 +913,7 @@ public:
 #ifdef NMX_XEGFX
         // Apple's boot framebuffer on our iGPU does not speak the VRAM ABI: describe its scan-out from its own aperture
         // and current mode, a CPU mapping only, so frames take the copy path (NMIntelFB at boot left the panel on text)
-        if (ret != kIOReturnSuccess)
+        if (ret != kIOReturnSuccess && fb==fFB && !fb->metaCast("XeGfxIntelHDMIFramebuffer"))
             if (IOFramebuffer *ifb = OSDynamicCast(IOFramebuffer, fb)) ret = describeBootFramebuffer(ifb, r);
 #endif
         return ret;
@@ -920,6 +926,75 @@ public:
     // right after such a call (N-258, panic 00:17). The boot mode never changes under us.
     struct NVRMVramRequest fBootDesc = {};
     bool fBootDescOK = false;
+    int fHdmiStage=XeHdmiPresent::Idle;
+    volatile SInt32 fHdmiBusy=0;
+    SInt32 fHdmiClosing=0;
+    bool hdmiTarget(const NVRMVramRequest &q) const {
+        return fBootDescOK&&XeHdmiPresent::target((uintptr_t)q.kva,q.phys,q.actualSize,q.width,q.height,q.pitch,
+            (uintptr_t)fBootDesc.kva,fBootDesc.phys,fBootDesc.actualSize);
+    }
+    static IOReturn hdmiBindGated(OSObject *o,void *,void *,void *,void *) {
+        auto *a=gAccel; auto *fb=OSDynamicCast(IOService,o);
+        if(!a||!fb||fb!=a->fFBs[3]||__atomic_load_n(&a->fHdmiClosing,__ATOMIC_ACQUIRE)||!a->fRegLock||!a->fDM||
+           !gNvAccelArmed||!gNvScanout||!(gNvHeadsPiped&(1u<<4))||
+           !XeHdmiConsumer::sameGroup(a->fFBs[4],fb,a->fPCI))return kIOReturnNotReady;
+        NVRMVramRequest q{};q.version=NVRM_VRAM_ABI_VERSION;
+        if(a->askFramebufferForScanout(&q,fb)!=kIOReturnSuccess||!a->hdmiTarget(q))return kIOReturnBadArgument;
+        IOLockLock(a->fRegLock);
+        if(!__atomic_load_n(&a->fHdmiClosing,__ATOMIC_ACQUIRE)&&!(gNvHeadsPiped&(1u<<3)))a->registerPendingLocked("Xe HDMI bind",true);
+        const bool ok=!__atomic_load_n(&a->fHdmiClosing,__ATOMIC_ACQUIRE)&&(gNvHeadsPiped&(1u<<3))&&a->familyHasPipeFor(fb);
+        IOLockUnlock(a->fRegLock);
+        return ok?kIOReturnSuccess:kIOReturnNotReady;
+    }
+    // Explicit, boot-lifetime integration only. No rearm and no new MMIO in Accel.
+    int hdmiCommand(int v) {
+        if(v<0||v>3)return EINVAL;
+        if(!OSCompareAndSwap(0,1,&fHdmiBusy))return EBUSY;
+        struct Busy { volatile SInt32 *p; ~Busy(){OSCompareAndSwap(1,0,p);} } busy{&fHdmiBusy};
+        const auto phase=(XeHdmiPresent::Stage)__atomic_load_n(&fHdmiStage,__ATOMIC_ACQUIRE);
+        if(__atomic_load_n(&fHdmiClosing,__ATOMIC_ACQUIRE)||!XeHdmiPresent::can(phase,(unsigned)v))return EBUSY;
+        IOService *panel=fFBs[4], *fb=fFBs[3];
+        if(!panel||panel!=fFB||!fPCI||panel->getProvider()!=fPCI||!panel->metaCast("XeGfxIntelFramebuffer"))
+            return ENXIO;
+        if(v==0) {
+            const auto r=fb?XeHdmiConsumer::call(panel,"xgHDMIStop",fb):kIOReturnSuccess;
+            __atomic_store_n(&fHdmiStage,(int)(r==kIOReturnSuccess?XeHdmiPresent::Stopped:XeHdmiPresent::Blocked),__ATOMIC_RELEASE);
+            return r==kIOReturnSuccess?0:EIO;
+        }
+        if(!gNvAccelArmed||!gNvScanout||!(gNvHeadsPiped&(1u<<4)))return EBUSY;
+        if(v==1) {
+            if(fb)return EBUSY;
+            IOService *child=nullptr;
+            const auto r=XeHdmiConsumer::call(panel,"xgHDMIPrepare",&child);
+            if(r!=kIOReturnSuccess)return EBUSY;
+            if(__atomic_load_n(&fHdmiClosing,__ATOMIC_ACQUIRE)||!XeHdmiConsumer::sameGroup(panel,child,fPCI)||
+               !OSCompareAndSwapPtr(nullptr,child,(void *volatile *)&fFBs[3])) {
+                if(child){(void)XeHdmiConsumer::call(panel,"xgHDMIStop",child);child->release();}
+                __atomic_store_n(&fHdmiStage,(int)XeHdmiPresent::Blocked,__ATOMIC_RELEASE);return EIO;
+            }
+            // Transfer the parent's retained reference into the boot-lifetime slot.
+            OSBitOrAtomic(1u<<3,&gNvHeadsPublished);
+            __atomic_store_n(&fHdmiStage,(int)XeHdmiPresent::Prepared,__ATOMIC_RELEASE);
+            return 0;
+        }
+        IOService *current=XeHdmiConsumer::get(panel,fPCI);
+        const bool same=current&&current==fb;
+        if(current)current->release();
+        if(!same)return EBUSY;
+        if(v==2) {
+            auto *wl=fb->getWorkLoop();
+            if(!wl||wl->runAction(&NVAccel::hdmiBindGated,fb)!=kIOReturnSuccess)return EBUSY;
+            __atomic_store_n(&fHdmiStage,(int)XeHdmiPresent::Bound,__ATOMIC_RELEASE);return 0;
+        }
+        if(!(gNvHeadsPiped&(1u<<3))||!fDM||!fRegLock||!getProperty("IOAccelDisplayPipeCapabilities"))return EBUSY;
+        IOLockLock(fRegLock);const bool piped=familyHasPipeFor(fb);IOLockUnlock(fRegLock);
+        if(!piped||XeHdmiConsumer::number(fb,"IOAccelIndex",UINT32_MAX)!=1||!fb->getProperty("IOAccelTypes"))return EBUSY;
+        if(XeHdmiConsumer::call(panel,"xgHDMIActivate",fb)!=kIOReturnSuccess)return EBUSY;
+        if(__atomic_load_n(&fHdmiClosing,__ATOMIC_ACQUIRE)){
+            (void)XeHdmiConsumer::call(panel,"xgHDMIStop",fb);return EBUSY;
+        }
+        __atomic_store_n(&fHdmiStage,(int)XeHdmiPresent::Active,__ATOMIC_RELEASE);return 0;
+    }
     // XeGfxIntelFB 0.13 changes the desktop's size at the same address and pitch; it answers without entering IONDRV
     const OSSymbol *fSymModeSize = nullptr;
     unsigned fPanelLines = 0;             // what the scanline counts to, which is not the frame's height when it is scaled
@@ -1343,6 +1418,11 @@ public:
 
     virtual void stop(IOService *provider) APPLE_KEXT_OVERRIDE {
         ALOG("stop");
+#ifdef NMX_XEGFX
+        __atomic_store_n(&fHdmiClosing,1,__ATOMIC_RELEASE);
+        const auto stopped=fFBs[3]&&fFBs[4]?XeHdmiConsumer::call(fFBs[4],"xgHDMIStop",fFBs[3]):kIOReturnSuccess;
+        __atomic_store_n(&fHdmiStage,(int)(stopped==kIOReturnSuccess?XeHdmiPresent::Stopped:XeHdmiPresent::Blocked),__ATOMIC_RELEASE);
+#endif
         stopTemperature();
         IOGraphicsAccelerator2::stop(provider);
     }
@@ -1376,6 +1456,9 @@ IOAccelMemory *NVDisplayPipe::initFramebufferResource(unsigned int index, IOAcce
     for (unsigned i = 0; i < sizeof r; i++) ((volatile unsigned char *)&r)[i] = 0;
     r.version = NVRM_VRAM_ABI_VERSION;
     IOReturn ret = a->askFramebufferForScanout(&r, fb);
+#ifdef NMX_XEGFX
+    if(head==3&&!a->hdmiTarget(r))return nullptr;
+#endif
     if (ret == kIOReturnSuccess && r.kva && !r.phys) {
         // Another GPU's panel (NMIntelFB on a laptop without a MUX): its scanout is Intel memory with a CPU mapping and
         // no NVIDIA VRAM address. No vidmem may stand for it (addToAperture/getApertureMemoryDescriptor would hand
@@ -2140,8 +2223,16 @@ static void nvXeTileRows(unsigned char *d, const unsigned char *s, unsigned h, u
     for (unsigned y = 0; y < h; y++) for (unsigned t = 0; t < pitch / XE_TILE_W; t++)
         memcpy(d + (size_t)(y >> 3) * 8 * pitch + (size_t)t * 4096 + (y & 7) * XE_TILE_W, s + (size_t)y * pitch + t * XE_TILE_W, XE_TILE_W);
 }
-static void nvXeUntileRows(unsigned char *d, unsigned dpitch, const unsigned char *s, unsigned h, unsigned pitch)
+static void nvXeUntileRows(unsigned char *d, unsigned dpitch, const unsigned char *s, unsigned h, unsigned pitch,
+                           unsigned visibleWidth=0)
 {
+    // Only the second head invokes the bounded visible-width path.
+    // The existing callers keep their original byte-for-byte behavior.
+    if(visibleWidth){
+        XeHdmiPresent::visibleTileSpans(visibleWidth,h,pitch,dpitch,
+            [d,s](uint64_t dst,uint64_t src,unsigned n){memcpy(d+dst,s+src,n);});
+        return;
+    }
     const unsigned row = dpitch < pitch ? dpitch : pitch;
     for (unsigned y = 0; y < h; y++) for (unsigned t = 0; t * XE_TILE_W < row; t++) {
         const unsigned at = t * XE_TILE_W, n = row - at < XE_TILE_W ? row - at : XE_TILE_W;
@@ -2630,6 +2721,9 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
     for (unsigned pl = 1; pl < 3; pl++) {
         IOSurface *ps = txn->getPlaneIOSurface(pl, 0); OSObject *pr = txn->getPlaneResource(pl, 0);
         if (!ps && !pr) continue;
+#ifdef NMX_XEGFX
+        if(head==3)NVIOP_FAIL(kIOReturnUnsupported,"HDMI copy path accepts only plane 0");
+#endif
         const SInt64 k = OSAddAtomic64(1, &gCntIopMultiPlane);
         if (k < 24) ALOG("iop: transaction %#llx plane %u carries %s %u %llux%llu fmt %#x (plane opts %#llx, plane 0 surface %u)",
                          txn->getTransactionOptions(), pl, ps ? "surface" : "resource", ps ? ps->getSurfaceID() : 0u,
@@ -2648,6 +2742,9 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
     const bool worker = false;
 #endif
     const volatile unsigned int *src = nullptr; unsigned w = 0, h = 0, pitch = 0; bool fromRes = false;
+#ifdef NMX_XEGFX
+    uint64_t hdmiSrcBytes=0;
+#endif
     NVResource *res = OSDynamicCast(NVResource, ro);
     NVVidMemory *vm = res ? nvres_vidmem(res) : nullptr;
     static SInt32 gIopK6Logs;
@@ -2670,7 +2767,14 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
         if ((unsigned long long)pitch < 4ull * w) NVIOP_FAIL(kIOReturnBadArgument, "resource %ux%u: +0xb8 reads %u, which is not a row pitch (need >= %u) — not a surface buffer", w, h, pitch, 4u * w);
         if ((unsigned long long)h * pitch > vm->fBytes) NVIOP_FAIL(kIOReturnOverrun, "resource %ux%u pitch %u exceeds its %llu bytes", w, h, pitch, (unsigned long long)vm->fBytes);
         src = (const volatile unsigned int *)vm->fKva; fromRes = true;
-    } else if (s && nvAccelIopFlip(fb, head, s, this)) {
+#ifdef NMX_XEGFX
+        if(head==3)hdmiSrcBytes=vm->fBytes;
+#endif
+    } else if (s &&
+#ifdef NMX_XEGFX
+               head!=3 &&
+#endif
+               nvAccelIopFlip(fb, head, s, this)) {
         OSAddAtomic64(1, &gCntIopSrcSurf); OSAddAtomic64(1, &gCntIopOk); OSAddAtomic64(1, &gCntIopOkHead[head]);
         return kIOReturnSuccess;
     } else if (s) {
@@ -2682,6 +2786,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
             // a copied frame is read here, so its GPU work must be done first
 #ifdef NMX_XEGFX
             if (head == 4) { if (!nvXeSwapWaitGpu(s)) return kIOReturnSuccess; } else
+            if (head == 3) { if (!nvSurfWaitReady(s->getSurfaceID(),100)) return kIOReturnSuccess; } else
 #endif
             nvSurfWaitReady(s->getSurfaceID());
             if (!nvAccelSurfCopyReady(s, head)) return kIOReturnSuccess;
@@ -2693,6 +2798,9 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
         if (P < 4 * W || (P & 3)) NVIOP_FAIL(kIOReturnBadArgument, "surface %llux%llu: row pitch %llu is under 4*W or not word-aligned", W, H, P);
         IOMemoryDescriptor *md = s->getMemoryDescriptor();
         if (!md) NVIOP_FAIL(kIOReturnNoMemory, "surface 0x%x has no memory descriptor", s->getSurfaceID());
+#ifdef NMX_XEGFX
+        if(head==3)hdmiSrcBytes=md->getLength();
+#endif
         src = (const volatile unsigned int *)iopMapSurface(s->getSurfaceID(), md, H * P);
         if (!src) NVIOP_FAIL(kIOReturnVMError, "surface 0x%x would not prepare/map %llu bytes", s->getSurfaceID(), H * P);
         w = (unsigned)W; h = (unsigned)H; pitch = (unsigned)P;
@@ -2715,6 +2823,30 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
     if (ret != kIOReturnSuccess || !q.kva || q.pitch < 4 || !q.height) NVIOP_FAIL(kIOReturnNotReady, "framebuffer would not describe its scanout (0x%x kva %p pitch %u)", (unsigned)ret, q.kva, q.pitch);
     if (w != q.width || h != q.height) NVIOP_FAIL(kIOReturnBadArgument, "source %ux%u is not the scanout's %ux%u", w, h, q.width, q.height);
 
+#ifdef NMX_XEGFX
+    if(head==3) {
+        // The second head owns an independent, pinned destination. Never fall
+        // back to the panel, flip a surface, or copy destination padding.
+        // A mirrored IOSurface may already be stored in X tiles by head A.
+        if(!a->hdmiTarget(q))return kIOReturnBadArgument;
+        const bool tiled=s&&!fromRes&&nvXeTileIs(s);
+        const auto copy=XeHdmiPresent::plan((uintptr_t)src,hdmiSrcBytes,w,h,pitch,
+            (uintptr_t)q.kva,q.actualSize,q.width,q.height,q.pitch);
+        if(tiled){
+            if(!XeHdmiPresent::canUntile(copy,w,h,pitch,q.pitch))return kIOReturnBadArgument;
+            nvXeUntileRows((unsigned char*)q.kva,q.pitch,(const unsigned char*)src,h,pitch,w);
+            OSAddAtomic64(1,&gCntXeTileCopy);
+        }else{
+            if(copy==XeHdmiPresent::Reject)return kIOReturnBadArgument;
+            if(copy==XeHdmiPresent::Rows)for(unsigned y=0;y<h;++y)
+                memcpy((uint8_t*)q.kva+uint64_t(y)*q.pitch,(const uint8_t*)src+uint64_t(y)*pitch,w*4u);
+        }
+        __asm__ volatile("sfence" ::: "memory");
+        OSAddAtomic64(1,fromRes?&gCntIopSrcRes:&gCntIopSrcSurf);
+        OSAddAtomic64(1,&gCntIopOk);OSAddAtomic64(1,&gCntIopOkHead[head]);
+        return kIOReturnSuccess;
+    }
+#endif
     nvAccelIopHome(fb, head);
 #ifdef NMX_XEGFX
     if (head == 4) nvXeFlipHome(fb);   // a copy on this thread: the plane back on the GOP's surface first
@@ -2803,6 +2935,19 @@ SYSCTL_PROC(_debug, OID_AUTO, xeaccel_iop, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LO
             NULL, 0, nvacceliop_sysctl, "I",
             "K3: 1 = publish IOAccelDisplayPipeCapabilities and perform display-pipe transactions, 0 = behave as the base class (default)");
 
+#ifdef NMX_XEGFX
+static int xeaccel_hdmi_stage_sysctl SYSCTL_HANDLER_ARGS {
+    auto *a=NVAccel::gAccel;
+    int v=a?__atomic_load_n(&a->fHdmiStage,__ATOMIC_ACQUIRE):0;
+    int err=sysctl_handle_int(oidp,&v,0,req);
+    if(err||!req->newptr)return err;
+    if(!a)return ENXIO;
+    // Only a profile-gated native parent can admit the prepare operation.
+    return XeHdmiPresent::terminalSysctlError(a->hdmiCommand(v),EAGAIN,EBUSY);
+}
+SYSCTL_PROC(_debug, OID_AUTO, xeaccel_hdmi_stage, CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,
+    nullptr,0,xeaccel_hdmi_stage_sysctl,"I","HDMI integration: 1 prepare, 2 bind pipe, 3 activate, 0 stop; one boot");
+#endif
 static int xeaccelfb_sysctl SYSCTL_HANDLER_ARGS
 {
     int v = gNvAccelArmed;
@@ -3070,6 +3215,8 @@ static void nvaccelInstallSysctl(void)
 #ifdef NMX_XEGFX
     { int d = 0; if (PE_parse_boot_argn("xegfxdual", &d, sizeof d)) gXeDual = d ? 1 : 0; }
     sysctl_register_oid(&sysctl__debug_xeaccel_dual);
+    { int hdmi=0;if(PE_parse_boot_argn("xeintelfbhdmi",&hdmi,sizeof hdmi)&&hdmi==1)
+        sysctl_register_oid(&sysctl__debug_xeaccel_hdmi_stage); }
 #endif
 #ifndef NMX_ACCEL
     sysctl_register_oid(&sysctl__debug_xeaccel_headless);
