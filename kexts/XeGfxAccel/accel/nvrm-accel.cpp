@@ -970,7 +970,7 @@ public:
         }
         __atomic_store_n(&a->fHdmiEarlyCapture,1u,__ATOMIC_RELEASE);
         OSBitOrAtomic(1u<<3,&gNvHeadsPublished);
-        ALOG("V52A-R2 HDMI early capture: real child retained, not admitted");
+        ALOG("HDMI early capture: real child retained, not admitted");
         return true;
     }
     bool isHdmiPipe(const void *pipe) const {
@@ -981,7 +981,7 @@ public:
     uint32_t fHdmiBootBindReceipt=XeHdmiBootBind::Off;
     void hdmiBootBindMark(unsigned v){
         __atomic_store_n(&fHdmiBootBindReceipt,v,__ATOMIC_RELEASE);
-        ALOG("V52A-R1 HDMI boot bind receipt=%u",v);
+        ALOG("HDMI early bind receipt=%u",v);
     }
     bool hdmiTarget(const NVRMVramRequest &q) const {
         return fBootDescOK&&XeHdmiPresent::target((uintptr_t)q.kva,q.phys,q.actualSize,q.width,q.height,q.pitch,
@@ -1003,7 +1003,7 @@ public:
     }
     void hdmiPipeModeMark(unsigned value){
         __atomic_store_n(&fHdmiPipeModeReceipt,value,__ATOMIC_RELEASE);
-        ALOG("V52A-R3 HDMI pipe mode receipt=%u",value);
+        ALOG("HDMI pipe mode receipt=%u",value);
     }
 #ifdef NM_TAHOE
     // Only the exact B pipe, under its framebuffer gate. Do not broadcast
@@ -1038,14 +1038,14 @@ public:
         const unsigned defer=*(const volatile uint8_t*)(raw+0x282);
         const unsigned nest=*(const volatile uint32_t*)(dm+0x10c);
         auto decision=XeHdmiPipeBoot::decide(active,defer,nest,matches,true);
-        ALOG("V52A-R3 HDMI only pipe before: active=%u defer=%u nest=%u decision=%u",active,defer,nest,unsigned(decision));
+        ALOG("HDMI only pipe before: active=%u defer=%u nest=%u decision=%u",active,defer,nest,unsigned(decision));
         if(decision==XeHdmiPipeBoot::Running){
             pipe->displayModeWillChange();
             pipe->displayModeDidChange();
             const unsigned after=*(const volatile uint8_t*)(raw+0x298);
             const unsigned deferred=*(const volatile uint8_t*)(raw+0x282);
             decision=XeHdmiPipeBoot::result(after,deferred);
-            ALOG("V52A-R3 HDMI only pipe after: active=%u defer=%u",after,deferred);
+            ALOG("HDMI only pipe after: active=%u defer=%u",after,deferred);
         }
         a->hdmiPipeModeMark(decision);
         IOLockUnlock(a->fRegLock);
@@ -1096,7 +1096,7 @@ public:
             // If the early notification already owns the slot, return the
             // parent's extra retain. Otherwise transfer it into the slot.
             if(fb){child->release();__atomic_store_n(&fHdmiEarlyCapture,2u,__ATOMIC_RELEASE);
-                ALOG("V52A-R2 HDMI early capture: exact parent receipt confirmed");}
+                ALOG("HDMI early capture: exact parent receipt confirmed");}
             OSBitOrAtomic(1u<<3,&gNvHeadsPublished);
             __atomic_store_n(&fHdmiStage,(int)XeHdmiPresent::Prepared,__ATOMIC_RELEASE);
             return 0;
@@ -3149,7 +3149,7 @@ static int xeaccel_hdmi_bootbind_sysctl SYSCTL_HANDLER_ARGS {
     return SYSCTL_OUT(req,&v,sizeof v);
 }
 SYSCTL_PROC(_debug,OID_AUTO,xeaccel_hdmi_bootbind,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,
-    nullptr,0,xeaccel_hdmi_bootbind_sysctl,"I","V52A-R1 early bind receipt");
+    nullptr,0,xeaccel_hdmi_bootbind_sysctl,"I","HDMI early bind receipt");
 static int xeaccel_hdmi_earlycapture_sysctl SYSCTL_HANDLER_ARGS {
     auto *a=NVAccel::gAccel;
     if(req->newptr)return EPERM;
@@ -3157,7 +3157,7 @@ static int xeaccel_hdmi_earlycapture_sysctl SYSCTL_HANDLER_ARGS {
     return SYSCTL_OUT(req,&v,sizeof v);
 }
 SYSCTL_PROC(_debug,OID_AUTO,xeaccel_hdmi_earlycapture,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,
-    nullptr,0,xeaccel_hdmi_earlycapture_sysctl,"I","V52A-R2: 0 absent, 1 matched, 2 exact parent confirmed");
+    nullptr,0,xeaccel_hdmi_earlycapture_sysctl,"I","HDMI early capture: 0 absent, 1 matched, 2 exact parent confirmed");
 SYSCTL_QUAD(_debug,OID_AUTO,xeaccel_hdmi_init_h3,CTLFLAG_RD|CTLFLAG_LOCKED,&gHdmiR2Init,"HDMI init calls");
 SYSCTL_QUAD(_debug,OID_AUTO,xeaccel_hdmi_validate_h3,CTLFLAG_RD|CTLFLAG_LOCKED,&gHdmiR2Validate,"HDMI validate calls");
 SYSCTL_QUAD(_debug,OID_AUTO,xeaccel_hdmi_submit_h3,CTLFLAG_RD|CTLFLAG_LOCKED,&gHdmiR2Submit,"HDMI submit calls");
@@ -3170,7 +3170,7 @@ static int xeaccel_hdmi_pipemode_sysctl SYSCTL_HANDLER_ARGS {
     return SYSCTL_OUT(req,&v,sizeof v);
 }
 SYSCTL_PROC(_debug,OID_AUTO,xeaccel_hdmi_pipemode,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,
-    nullptr,0,xeaccel_hdmi_pipemode_sysctl,"I","V52A-R3: 0 off,1 active,2 activated,3 inactive,4 refused,5 deferred,6 running");
+    nullptr,0,xeaccel_hdmi_pipemode_sysctl,"I","HDMI pipe mode: 0 off,1 active,2 activated,3 inactive,4 refused,5 deferred,6 running");
 static int xeaccel_hdmi_stage_sysctl SYSCTL_HANDLER_ARGS {
     auto *a=NVAccel::gAccel;
     int v=a?__atomic_load_n(&a->fHdmiStage,__ATOMIC_ACQUIRE):0;
