@@ -18,6 +18,7 @@
 #include <kern/clock.h>
 #include "xefb_hdmi_modes.h"
 #include "xefb_hdmi_mode_catalog.h"
+#include "xefb_hdmi_drain.h"
 #include "xefb_hdmi_review.h"
 #include "../XeGfxAGDC/nvrm-agdc-k5.h"
 #include "../XeGfxAccel/nvrm_vram_abi.h"
@@ -54,6 +55,17 @@ class XeGfxIntelHDMIFramebuffer : public IOFramebuffer {
     IOWorkLoop *fLoop=nullptr;
     bool fStopping=false, fLastOnline=true, fVblLastOnline=false;
     uint32_t fOnline=0;
+    // Boot-lifetime terminal retirement. No reconnect or new scanout.
+    uint32_t fTerminalOffline=0,fDrainVbl=0,fDrainDeferred=0,fWakeDrainUsed=0;
+    uint64_t fDrainStart=0;
+    bool retiringOffline() const {
+        return XeHdmiDrain::retiring(online(),false,__atomic_load_n(&fTerminalOffline,__ATOMIC_ACQUIRE)!=0);
+    }
+    uint64_t drainElapsed() const {
+        const uint64_t start=__atomic_load_n(&fDrainStart,__ATOMIC_ACQUIRE),now=mach_absolute_time();
+        if(!start||now<start)return UINT64_MAX;
+        uint64_t ns=0;absolutetime_to_nanoseconds(now-start,&ns);return ns;
+    }
     uint32_t fWsOpened=0,fVblCount=0;
     uint32_t fClientCount=0,fClientType=0,fClientResult=0,fEnableCount=0,fDdcCount=0,fPmOrdinal=0,fConnRegs=0,fConnCalls=0,fVblRegs=0,fVblEn=0,fVblDis=0,fVblPrime=0,fTimerTicks=0,fVblOn=0;
     IOPhysicalAddress fPhys=0;void *fKva=nullptr;bool fBootPrepared=false;
@@ -85,8 +97,19 @@ class XeGfxIntelHDMIFramebuffer : public IOFramebuffer {
         if(f->fStopping)return;
         __atomic_add_fetch(&f->fTimerTicks,1,__ATOMIC_RELAXED);
         const bool on=f->online();
+        const bool retiring=f->retiringOffline();
+        const uint64_t elapsed=retiring?f->drainElapsed():UINT64_MAX;
+        const bool deferRemoval=XeHdmiDrain::delayNotify(on,retiring,f->fLastOnline,elapsed);
+        // Only the existing enabled software VBL callback, bounded tail;
+        // no hardware writes, no online lie, no rearm of a disabled VBL.
+        if(!on&&XeHdmiDrain::vbl(on,retiring,f->fStopping,f->fVbl.enabled,f->fVbl.proc!=nullptr,elapsed)){
+            __atomic_add_fetch(&f->fDrainVbl,1,__ATOMIC_RELAXED);
+            __atomic_add_fetch(&f->fVblCount,1,__ATOMIC_RELAXED);
+            f->fVbl.proc(f->fVbl.target,f->fVbl.ref);
+        }
+        if(deferRemoval)__atomic_add_fetch(&f->fDrainDeferred,1,__ATOMIC_RELAXED);
         // Report the explicitly published logical state, not a hardware poll.
-        if(f->fConnect.enabled&&f->fConnect.proc&&on!=f->fLastOnline){
+        if(!deferRemoval&&f->fConnect.enabled&&f->fConnect.proc&&on!=f->fLastOnline){
             f->fLastOnline=on;__atomic_add_fetch(&f->fConnCalls,1,__ATOMIC_RELAXED);f->fConnect.proc(f->fConnect.target,f->fConnect.ref);
         }
         // The framebuffer was opened while offline. Give the first connected frame a VBL,
@@ -155,12 +178,24 @@ public:
         setProperty("XeFBHDMIRefreshMilliHz",(unsigned long long)XeTiming::get(id).millihz,32);
         return true;
     }
-    void setOnline(bool on){
+    void setOnline(bool on,bool terminal=false){
         if(!fEdidLock){__atomic_store_n(&fOnline,0u,__ATOMIC_RELEASE);return;}
         IOInterruptState is=IOSimpleLockLockDisableInterrupt(fEdidLock);
-        __atomic_store_n(&fOnline,on&&fEdidLen?1u:0u,__ATOMIC_RELEASE);
+        const bool already=__atomic_load_n(&fTerminalOffline,__ATOMIC_ACQUIRE)!=0;
+        if(!on&&terminal&&!already){
+            __atomic_store_n(&fDrainStart,mach_absolute_time(),__ATOMIC_RELEASE);
+            __atomic_store_n(&fTerminalOffline,1u,__ATOMIC_RELEASE);
+        }
+        __atomic_store_n(&fOnline,on&&fEdidLen&&!already?1u:0u,__ATOMIC_RELEASE);
         if(on)retireBoot();
         IOSimpleLockUnlockEnableInterrupt(fEdidLock,is);
+    }
+    bool drainOnline() const{return online();}
+    void drainInfo(unsigned &terminal,unsigned &vbl,unsigned &deferred,unsigned &wake) const{
+        terminal=retiringOffline()?1u:0u;
+        vbl=__atomic_load_n(&fDrainVbl,__ATOMIC_ACQUIRE);
+        deferred=__atomic_load_n(&fDrainDeferred,__ATOMIC_ACQUIRE);
+        wake=__atomic_load_n(&fWakeDrainUsed,__ATOMIC_ACQUIRE);
     }
     bool sameEdid(const uint8_t *e,unsigned n) const {
         if(!fEdidLock||!e||!n||n>sizeof fEdid)return false;
@@ -223,6 +258,8 @@ public:
         if(fn&&fn->isEqualTo(NVRM_VRAM_FN_SCANOUT)){
             auto *q=static_cast<NVRMVramRequest*>(p1);
             if(!q||q->version!=NVRM_VRAM_ABI_VERSION)return kIOReturnBadArgument;
+            // Explicit offline receipt only for this retired child; no memory pointer.
+            if(retiringOffline())return kIOReturnOffline;
             if(__atomic_load_n(&fModeChanging,__ATOMIC_ACQUIRE)||(!online()&&!__atomic_load_n(&fBootPrepared,__ATOMIC_ACQUIRE))||!fPhys||!fKva)return kIOReturnNotReady;
             q->kva=fKva;q->phys=fPhys;q->size=q->actualSize=XeSurface::BYTES;
             const auto id=modeID();q->width=modeWidth(id);q->height=modeHeight(id);q->pitch=XeSurface::PITCH;
@@ -324,8 +361,12 @@ public:
         return IOFramebuffer::setAttribute(a,v);
     }
     IOReturn setPowerState(unsigned long ord,IOService *) override{
-        __atomic_store_n(&fPmOrdinal,(uint32_t)ord,__ATOMIC_RELEASE);
-        if(!ord)setOnline(false);
+        const unsigned old=__atomic_exchange_n(&fPmOrdinal,(uint32_t)ord,__ATOMIC_ACQ_REL);
+        if(!ord)setOnline(false,online());
+        // Sleep/wake can arrive in the child before the parent. Preserve the
+        // permanent retirement receipt and permit one bounded wake drain.
+        if(ord&&!old&&retiringOffline()&&!__atomic_exchange_n(&fWakeDrainUsed,1u,__ATOMIC_ACQ_REL))
+            __atomic_store_n(&fDrainStart,mach_absolute_time(),__ATOMIC_RELEASE);
         handleEvent(ord?kIOFBNotifyDidPowerOn:kIOFBNotifyWillPowerOff);return kIOPMAckImplied;
     }
     IOReturn registerForInterruptType(IOSelect a,IOFBInterruptProc proc,OSObject *target,void *ref,void **iref) override{

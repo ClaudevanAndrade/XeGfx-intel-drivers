@@ -127,7 +127,7 @@ Do not run `spindump` or `stackshot` while the driver is loaded: they have panic
 | `xegfxmux=1` | **beta, needs more testing:** moves the built-in panel of a laptop with a display mux to the NVIDIA GPU and back while macOS runs (off by default; tested on one laptop; `xegfx-mux nvidia`, `intel`, `status`, see [INSTALL](docs/INSTALL.md); needs the two NullMoth kexts that come in the zip, `instalar.sh mux`, and `nvfbmuxpanel=1 nvrmmux=1 nvrmacpibl=1`) |
 | `xegfxboost=0` | turns off a step that is on by default since 0.3.1 (up to 0.3.0 it needs `xegfxboost=1`): the GPU's minimum clock goes up while the desktop's frames are late, and down 200 ms after the last one. Smoother window animations; a load late for more than 10 s, such as a video, does not keep it up |
 | `xegfxpm=0` | does not take the GPU down before a sleep and bring it up after it, as versions up to 0.3.0 did unless `xegfxpm=1` was set. `2` also puts its PCI function in D3 |
-| `xeintelfbhdmi=1` | **experimental, Dell Inspiron 5510 board only:** requires `xegfxboot=1 -xegfxnoflip xegfxpm=0` explicitly, no active mux or `-xefbsleep`; default off. The reviewed staged framebuffer/accelerator contribution does not automatically activate at boot; display sleep takes HDMI offline until a restart. Hotplug/audio, resume, and other boards are outside this draft. |
+| `xeintelfbhdmi=1` | **experimental, Dell Inspiron 5510 board only:** requires `xegfxboot=1 -xegfxnoflip xegfxpm=0` explicitly, no active mux or `-xefbsleep`; default off. Activation is explicit; display sleep takes HDMI offline until a restart. With optional `xeintelfbhdmiboot=1` and a connected supported sink, preparation and binding may complete before WindowServer enumeration. Hotplug/audio, resume, and other boards are outside this draft. |
 | `xeintelfbhidpi=1` | HiDPI modes, off by default: sharper, but heavy for small GPUs |
 | `xegfxagdc_fbcapex=0` | colour profile, Night Shift and gamma back on the GPU; try it if colours look wrong |
 | `xegfxvideo=0` | turns off the Intel video decoders and encoders |
@@ -208,3 +208,18 @@ Free, with the source code included. It cannot be sold or used commercially.
 - Mesa, libdrm, drm-kmod, LinuxKPI: their own licenses. Intel firmware: Intel's redistribution license.
 
 Folder by folder in [NOTICE](NOTICE).
+
+
+### Experimental Dell HDMI activation
+
+With the opt-in boot arguments above and the supported sink connected, check
+`sysctl debug.xeaccel_hdmi_stage debug.xefb_hdmi_prepare_progress`.
+For manual setup issue `sudo sysctl -w debug.xeaccel_hdmi_stage=1`; it can
+return busy while the asynchronous framebuffer preparation is in progress.
+Repeat step 1 only when preparation completed. Then issue
+`sudo sysctl -w debug.xeaccel_hdmi_stage=2` to bind, and
+`sudo sysctl -w debug.xeaccel_hdmi_stage=3` when the real AGDC and
+WindowServer clients are present. In early-boot mode stages 1 and 2 may
+already be complete; do not repeat a completed stage. Stage 0 explicitly
+stops this boot's HDMI session. Do not bypass refused gates or restart
+WindowServer to force activation.

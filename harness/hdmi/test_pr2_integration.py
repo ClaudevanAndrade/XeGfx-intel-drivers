@@ -23,7 +23,7 @@ assert q.index('hdmiQuiesce()')<q.index('IONDRVFramebuffer::')
 stop=span('void stop(IOService *provider) override','bool hasDDCConnect')
 assert stop.index('hdmiStopLocked()')<stop.index('IOLockUnlock(fPowerLock)')<stop.index('terminate()')<stop.index('IONDRVFramebuffer::stop')
 stop2=span('bool hdmiStopLocked()', 'void hdmiQuiesce()')
-assert stop2.index('setOnline(false)')<stop2.index('XeMirror::finish')<stop2.index('hdmiMoveDdb')<stop2.index('scanoutHold(false')
+assert stop2.index('setOnline(false,terminal)')<stop2.index('XeMirror::finish')<stop2.index('hdmiMoveDdb')<stop2.index('scanoutHold(false')
 assert 'hdmiReleaseUnpublished' not in stop2
 assert 'if(fHdmiPublished)return false;' in s
 prepare=span('IOReturn hdmiPrepare(', 'IOReturn hdmiActivate(')
@@ -49,10 +49,10 @@ assert 'if(gates)' in prepare and prepare.index('if(gates)')<prepare.index('hdmi
 assert 'transitionNeedsStop(fHdmiMemory!=nullptr,fHdmiPublished)' in s
 assert 'if(!publishing&&fHdmiFb' in stop and 'if(!publishing&&fHdmiNub' in stop
 assert 'XeHdmiReview::retire(fbAttached,started,fb->isInactive())' in prepare and 'fb->detach(nub)' in prepare
-diag=span('int XeGfxIntelFramebuffer::hdmiPrepareProgressCtl(', 'int XeGfxIntelFramebuffer::panelTestCtl(')
+diag=span('int XeGfxIntelFramebuffer::hdmiPrepareProgressCtl(', 'int XeGfxIntelFramebuffer::hdmiBootInfoCtl(')
 assert 'fHdmiPrepareGates' in diag and 'IOLockLock' not in diag and 'CTLFLAG_RD' in diag
 
-print("PR2 integration: explicit opt-in, power reservation, no automatic publication, PR3 admission, safe handback before sleep/stop, no custom accelerator/audio ABI, no diagnostic clock file.")
+print("PR2 integration: explicit opt-in, power reservation, separate opt-in early publication, real AGDC admission, safe handback before sleep/stop, no custom accelerator/audio ABI, no diagnostic clock file.")
 
 assert 'XeHdmiReview::pmExplicitOff(pmExplicit,pm)' in start
 assert 'XeHdmiReview::pmWake(r,kIOPMAckImplied)' in s and 'hdmiRefreshPmGateLocked' in s

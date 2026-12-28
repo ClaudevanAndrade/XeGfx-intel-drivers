@@ -26,7 +26,7 @@ assert 'tab[1]=XeHdmiConsumer::get(tab[0],pci)' in g
 assert 'c->framebuffer[0]==fFB' in g and 'guard.unlock();' in g
 assert g.index('guard.unlock();')<g.index('"xgHDMIReportAGDC"')
 assert '!fHdmiRegistered||!fHdmiAgdcReported' in f
-assert 'retireBoot();fHdmiFb->setOnline(false)' in f and 'if(on)retireBoot();' in n
+assert 'retireBoot();fHdmiFb->setOnline(false,terminal)' in f and 'if(on)retireBoot();' in n
 assert 'setProperty("IOAccelIndex"' not in a+g+f+n
 assert 'setProperty("IOAccelTypes"' not in a+g+f+n
 assert '"xgHDMIStop",fFBs[3]' in a

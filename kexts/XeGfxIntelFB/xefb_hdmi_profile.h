@@ -15,6 +15,13 @@ inline bool admitted(bool want,bool mmio,XeHDMI::Route route){
     return want&&mmio&&route.supportedDell();
 }
 enum Phase {Idle,Preparing,Prepared,Active,Down,Blocked};
+// Boot-only grace for transient WSAA sleep, not PM or hibernate. No phase
+// mutation, no access to hardware, and no previous successful activation.
+constexpr uint64_t InitialWsGraceNs=30000000000ull;
+inline bool preserveInitialWsSleep(bool boot,bool wsSleep,Phase phase,bool published,
+                                  bool clean,bool awake,bool everActive,uint64_t elapsed){
+    return boot&&wsSleep&&phase==Prepared&&published&&clean&&awake&&!everActive&&elapsed<InitialWsGraceNs;
+}
 struct State {
     Phase phase=Idle;
     bool begin(){if(phase!=Idle)return false;phase=Preparing;return true;}

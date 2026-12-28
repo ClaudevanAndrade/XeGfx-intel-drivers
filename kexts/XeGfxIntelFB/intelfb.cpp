@@ -22,6 +22,7 @@
 #include "../../shim/src/xnu/xg_guard.h"
 #include "xifb_dc13.h"
 #include "xefb_hdmi_present.h"
+#include "xefb_hdmi_boot.h"
 #include "xefb_hdmi_profile.h"
 #include "xefb_hdmi_review.h"
 #include "xefb_hdmi_power_guard.h"
@@ -538,11 +539,14 @@ static const struct { uint32_t off; const char *name; } kXifbSleepRegs[] = {
 
 class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     OSDeclareDefaultStructors(XeGfxIntelFramebuffer)
-    // Native HDMI contribution: no automatic start; consumers arrive in PR3.
+    // Native HDMI: explicit opt-in; early preparation is separately opt-in.
     bool fHdmiWant=false,fHdmiProfile=false,fHdmiHeld=false,fHdmiStopping=false;
     bool fHdmiPublished=false,fHdmiMapped=false,fHdmiRegistered=false,fHdmiAgdcReported=false;
     bool fHdmiPublishing=false,fHdmiPmTransition=false,fHdmiWsTransition=false;
     bool fHdmiPmWakePending=false;
+    bool fHdmiEverActive=false,fHdmiEarlyIrqOk=false;
+    uint64_t fHdmiInitialPreparedAt=0;
+    uint32_t fHdmiWsPreserved=0;
     XeHDMI::Route fHdmiRoute{};XeHDMI::Result fHdmiLastResult=XeHDMI::Busy;
     XeHdmiProfile::State fHdmiState{};
     XeMirror::Session fHdmiPipe;
@@ -550,10 +554,95 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // not in the calling process's sysctl stack. The parent and call remain
     // resident for this boot, as do potentially published scanout pages.
     thread_call_t fHdmiPrepareCall=nullptr;
+    // Local V52A: opt-in, bounded preparation only after base framebuffer start.
+    // The original R3 prepare worker and consumer gates remain the authority.
+    bool fHdmiBootWant=false;
+    thread_call_t fHdmiBootCall=nullptr;
+    uint32_t fHdmiBootPolls=0,fHdmiBootResult=XeHdmiBoot::Disabled;
+    void hdmiBootResult(unsigned result){__atomic_store_n(&fHdmiBootResult,result,__ATOMIC_RELEASE);}
+    void hdmiBootSchedule(){
+        uint64_t deadline=0;clock_interval_to_deadline(250,kMillisecondScale,&deadline);
+        thread_call_enter_delayed(fHdmiBootCall,deadline);
+    }
+    bool hdmiBootResidentReady(){
+        auto *m=serviceMatching("XeGfxResident");if(!m)return false;
+        auto *resident=copyMatchingService(m);m->release();
+        if(!resident)return false;
+        auto *v=resident->copyProperty("XeGfxStage");auto *n=OSDynamicCast(OSNumber,v);
+        const bool ok=!resident->isInactive()&&n&&n->unsigned64BitValue()==7;
+        if(v)v->release();resident->release();return ok;
+    }
+    static void hdmiBootFire(thread_call_param_t obj,thread_call_param_t){
+        auto *f=static_cast<XeGfxIntelFramebuffer*>(obj);
+        const unsigned polls=__atomic_fetch_add(&f->fHdmiBootPolls,1u,__ATOMIC_RELAXED);
+        // No registry matching while holding fPowerLock.
+        const bool resident=f->hdmiBootResidentReady();
+        IOLockLock(f->fPowerLock);
+        const unsigned step=__atomic_load_n(&f->fHdmiPrepareStep,__ATOMIC_ACQUIRE);
+        const bool idle=f->fHdmiState.phase==XeHdmiProfile::Idle;
+        const bool stopping=f->fHdmiStopping||f->isInactive();
+        // Mask the known unused DDI-B HPD source as soon as the admitted
+        // parent has a safe idle register bank, including manual-only mode.
+        // No other source or HPD live state is changed.
+        if(!f->fHdmiEarlyIrqOk&&!stopping&&idle&&step==0&&polls<XeHdmiBoot::MaxPolls&&f->hdmiHardwareIdle()){
+            HdmiIo io{f->fR};const auto irq=XeHdmiHpdIrq::protect(io);
+            f->fHdmiEarlyIrqOk=irq.result==XeHdmiHpdIrq::Protected;
+            f->note("XeFBHDMIEarlyIRQ","guard=%u imr=%08x->%08x iir=%08x->%08x",
+                unsigned(irq.result),irq.maskBefore,irq.maskAfter,irq.pendingBefore,irq.pendingAfter);
+            if(!f->fHdmiEarlyIrqOk){f->hdmiBootResult(XeHdmiBoot::Terminal);IOLockUnlock(f->fPowerLock);return;}
+        }
+        if(!f->fHdmiBootWant){
+            if(!f->fHdmiEarlyIrqOk&&!stopping&&idle&&step==0&&polls<XeHdmiBoot::MaxPolls)f->hdmiBootSchedule();
+            else f->hdmiBootResult(f->fHdmiEarlyIrqOk?XeHdmiBoot::ManualOrDone:XeHdmiBoot::Expired);
+            IOLockUnlock(f->fPowerLock);return;
+        }
+        auto action=XeHdmiBoot::decide(f->fHdmiBootWant,stopping,idle,step,
+                                      resident,false,false,polls);
+        if(action==XeHdmiBoot::Stop){
+            f->hdmiBootResult(polls>=XeHdmiBoot::MaxPolls?XeHdmiBoot::Expired:
+                    (step?XeHdmiBoot::ManualOrDone:XeHdmiBoot::Terminal));
+            IOLockUnlock(f->fPowerLock);return;
+        }
+        // Apply/read the existing R3 guard and prove a real, supported EDID.
+        // Do not allocate or publish a placeholder head with no physical sink.
+        const bool hardware=resident&&f->hdmiHardwareIdle();
+        bool edid=false;
+        if(hardware){
+            f->fHdmiLastResult=f->hdmiReadLocked(f->fHdmiEdid,f->fHdmiEdidLen);
+            edid=f->fHdmiLastResult==XeHDMI::OK&&XeModes::supports(f->fHdmiEdid,f->fHdmiEdidLen);
+        }
+        action=XeHdmiBoot::decide(f->fHdmiBootWant,stopping,idle,step,resident,hardware,edid,polls);
+        if(action==XeHdmiBoot::Wait){
+            f->hdmiBootResult(XeHdmiBoot::Waiting);
+            f->hdmiBootSchedule();
+            IOLockUnlock(f->fPowerLock);return;
+        }
+        f->hdmiBootResult(XeHdmiBoot::Ready);
+        IOLockUnlock(f->fPowerLock);
+        // Queue the exact existing R3 prepare worker; it revalidates gates and
+        // EDID, and returns NotReady until a terminal progress receipt exists.
+        IOService *child=nullptr;
+        const auto result=f->hdmiPrepare(&child);
+        if(child)child->release();
+        IOLockLock(f->fPowerLock);
+        const unsigned now=__atomic_load_n(&f->fHdmiPrepareStep,__ATOMIC_ACQUIRE);
+        if(now)f->hdmiBootResult(XeHdmiBoot::Queued);
+        else if(result==kIOReturnNotReady&&!f->fHdmiStopping&&f->fHdmiState.phase==XeHdmiProfile::Idle){
+            f->hdmiBootResult(XeHdmiBoot::Waiting);f->hdmiBootSchedule();
+        }else f->hdmiBootResult(XeHdmiBoot::Terminal);
+        IOLockUnlock(f->fPowerLock);
+    }
+    void hdmiBootStart(){
+        if(!fHdmiProfile||!fPowerLock||fHdmiBootCall)return;
+        fHdmiBootCall=thread_call_allocate(&XeGfxIntelFramebuffer::hdmiBootFire,this);
+        if(!fHdmiBootCall){hdmiBootResult(XeHdmiBoot::Terminal);return;}
+        retain(); // same boot-lifetime ownership as prepare/watch
+        hdmiBootResult(XeHdmiBoot::Waiting);hdmiBootSchedule();
+    }
     uint32_t fHdmiPrepareStep=0,fHdmiPrepareResult=0,fHdmiPrepareGates=0;
     void hdmiPrepareMark(uint32_t step){
         __atomic_store_n(&fHdmiPrepareStep,step,__ATOMIC_RELEASE);
-        XIFBLOG("HDMI PR4-R3 prepare step=%u",step);
+        XIFBLOG("HDMI prepare step=%u",step);
     }
     uint8_t fHdmiEdid[XeModes::TransportBytes]={};unsigned fHdmiEdidLen=0;
     uint32_t fHdmiOldPlane=0,fHdmiOldCursor=0,fHdmiWm=0;
@@ -701,7 +790,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         HdmiIo io{fR};io.write(XeSurface::B_SURF,uint32_t(fHdmiOffset));return XeSurface::waitLive(io,uint32_t(fHdmiOffset));
     }
     bool hdmiStopLocked() {
-        if(fHdmiFb){fHdmiFb->retireBoot();fHdmiFb->setOnline(false);}
+        if(fHdmiFb){
+            const bool terminal=XeHdmiDrain::terminalEligible(true,false,
+                fHdmiState.phase==XeHdmiProfile::Active,fHdmiRegistered,
+                fHdmiAgdcReported,fHdmiFb->drainOnline(),fHdmiStopping);
+            fHdmiFb->retireBoot();fHdmiFb->setOnline(false,terminal);
+        }
         fHdmiAgdcReported=false;
         bool ok=true;
         if(fHdmiPipe.dirty){
@@ -721,17 +815,29 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // A normal initial PM/WSAA transition must not spend our one-shot
     // admission before any child or mapping exists. Block concurrent
     // prepare/activate until the whole transition actually returns.
-    void hdmiTransition(bool entering,bool ws){
+    void hdmiTransition(bool entering,bool ws,bool initialWsSleep=false){
         if(!fHdmiProfile||!fPowerLock)return;
         IOLockLock(fPowerLock);
         if(ws)fHdmiWsTransition=entering;else {fHdmiPmTransition=entering;fHdmiPmWakePending=false;}
-        if(entering&&fHdmiState.transitionNeedsStop(fHdmiMemory!=nullptr,fHdmiPublished))
-            (void)hdmiStopLocked();
+        if(entering&&fHdmiState.transitionNeedsStop(fHdmiMemory!=nullptr,fHdmiPublished)){
+            uint64_t elapsed=UINT64_MAX;
+            const auto now=mach_absolute_time();
+            if(fHdmiInitialPreparedAt&&now>=fHdmiInitialPreparedAt)
+                absolutetime_to_nanoseconds(now-fHdmiInitialPreparedAt,&elapsed);
+            const bool publish=fHdmiRegistered&&fHdmiPublished&&!fHdmiPublishing&&fHdmiMapped&&fHdmiMemory&&fHdmiFb&&fHdmiNub;
+            const bool clean=!fHdmiPipe.dirty&&!fHdmiPipe.running&&!fHdmiPipe.failed&&!fHdmiHeld;
+            const bool awake=!fHdmiStopping&&!fHdmiPmTransition&&fPwrState==2&&!fPanelOff&&!fPower;
+            if(XeHdmiProfile::preserveInitialWsSleep(fHdmiBootWant,ws&&initialWsSleep,fHdmiState.phase,
+                   publish,clean,awake,fHdmiEverActive,elapsed)){
+                ++fHdmiWsPreserved;
+                XIFBLOG("HDMI initial WSAA sleep: retaining offline prepared child");
+            }else (void)hdmiStopLocked();
+        }
         IOLockUnlock(fPowerLock);
     }
     void hdmiQuiesce(){
         if(!fHdmiProfile||!fPowerLock)return;
-        IOLockLock(fPowerLock);fHdmiStopping=true;(void)hdmiStopLocked();IOLockUnlock(fPowerLock);
+        IOLockLock(fPowerLock);fHdmiStopping=true;if(fHdmiBootCall)thread_call_cancel(fHdmiBootCall);(void)hdmiStopLocked();IOLockUnlock(fPowerLock);
     }
     bool hdmiControllerIdentity(IOPCIDevice *pci){
         if(!pci)return false;
@@ -806,7 +912,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
             (!index||index->unsigned64BitValue()!=0?64u:0u);
         __atomic_store_n(&fHdmiPrepareGates,gates,__ATOMIC_RELEASE);
         if(gates){
-            XIFBLOG("HDMI PR4-R3 admission gates=%02x",gates);
+            XIFBLOG("HDMI admission gates=%02x",gates);
             IOLockUnlock(fPowerLock);return kIOReturnNotReady;
         }
         hdmiPrepareMark(11);
@@ -857,7 +963,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         IOLockLock(fPowerLock);
         const bool published=ready&&!fHdmiStopping&&!fHdmiPmTransition&&!fHdmiWsTransition&&
             !fb->isInactive()&&fHdmiState.phase==XeHdmiProfile::Prepared;
-        if(published){fHdmiRegistered=true;fHdmiPublishing=false;fb->retain();*out=fb;}
+        if(published){fHdmiRegistered=true;fHdmiPublishing=false;
+            if(fHdmiBootWant)fHdmiInitialPreparedAt=mach_absolute_time();
+            fb->retain();*out=fb;}
         if(!published){
             if(fHdmiState.phase==XeHdmiProfile::Prepared||fHdmiState.phase==XeHdmiProfile::Preparing)
                 fHdmiState.failure(true);
@@ -949,7 +1057,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
                !hdmiLatchPinned()||XeMirror::health(io,fHdmiPipe,uint32_t(fHdmiOffset))!=XeMirror::OK||!fHdmiState.activate()){
                 hdmiStopLocked();break;
             }
-            fHdmiFb->setOnline(true);result=kIOReturnSuccess;
+            fHdmiEverActive=true;fHdmiFb->setOnline(true);result=kIOReturnSuccess;
         }while(false);
         IOLockUnlock(fPowerLock);return result;
     }
@@ -2018,6 +2126,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
 public:
     static int hdmiProbeCtl(struct sysctl_oid*,void*,int,struct sysctl_req*);
     static int hdmiPrepareProgressCtl(struct sysctl_oid*,void*,int,struct sysctl_req*);
+    static int hdmiBootInfoCtl(struct sysctl_oid*,void*,int,struct sysctl_req*);
+    static int hdmiDrainCtl(struct sysctl_oid*,void*,int,struct sysctl_req*);
     static int powerCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
     static int powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
     static int regCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
@@ -2745,22 +2855,21 @@ public:
     }
     // XeGfxAccel asks on every frame: the size on screen and the panel's line count, without entering the boot driver
     IOReturn callPlatformFunction(const OSSymbol *fn, bool wait, void *a, void *b, void *c, void *d) override {
-        // Kernel-only, explicit lifecycle hook. Prepare returns a retained child.
-        // No caller in PR2 automatically publishes or enables the second head.
-        if(fn&&fn->isEqualTo("xgHDMIPrepare"))return hdmiPrepare(static_cast<IOService**>(a));
-        if(fn&&fn->isEqualTo("xgHDMIGetPrepared"))return hdmiGetPrepared(static_cast<IOService**>(a));
-        if(fn&&fn->isEqualTo("xgHDMIReportAGDC"))return hdmiReportAgdc(static_cast<IOService*>(a));
-        if(fn&&fn->isEqualTo("xgHDMIActivate"))return hdmiActivate(static_cast<IOService*>(a));
-        if(fn&&fn->isEqualTo("xgHDMIStop")){
-            if(!fHdmiProfile||!fPowerLock||!fHdmiFb||a!=fHdmiFb)return kIOReturnUnsupported;
-            IOLockLock(fPowerLock);const bool ok=hdmiStopLocked();IOLockUnlock(fPowerLock);
-            return ok?kIOReturnSuccess:kIOReturnIOError;
-        }
         if (fn && a && b && c && fn->isEqualTo("xgModeSize")) {
             if (!modesOn()) return kIOReturnUnsupported;
             const uint32_t m = fMode;
             *(uint32_t *)a = fSize[m >> 4].w; *(uint32_t *)b = fSize[m >> 4].h; *(uint32_t *)c = fSize[0].h;
             return kIOReturnSuccess;
+        }
+        // Kernel-only, explicit lifecycle hook. Prepare returns a retained child.
+        if(fHdmiProfile&&fn&&fn->isEqualTo("xgHDMIPrepare"))return hdmiPrepare(static_cast<IOService**>(a));
+        if(fHdmiProfile&&fn&&fn->isEqualTo("xgHDMIGetPrepared"))return hdmiGetPrepared(static_cast<IOService**>(a));
+        if(fHdmiProfile&&fn&&fn->isEqualTo("xgHDMIReportAGDC"))return hdmiReportAgdc(static_cast<IOService*>(a));
+        if(fHdmiProfile&&fn&&fn->isEqualTo("xgHDMIActivate"))return hdmiActivate(static_cast<IOService*>(a));
+        if(fHdmiProfile&&fn&&fn->isEqualTo("xgHDMIStop")){
+            if(!fHdmiProfile||!fPowerLock||!fHdmiFb||a!=fHdmiFb)return kIOReturnUnsupported;
+            IOLockLock(fPowerLock);const bool ok=hdmiStopLocked();IOLockUnlock(fPowerLock);
+            return ok?kIOReturnSuccess:kIOReturnIOError;
         }
         // "xgScanoutFlip" (GGTT offset, pitch in bytes, nowait, -): plane 1 of pipe A scans out of that range from the
         // next vblank (PLANE_STRIDE then PLANE_SURF, which arms the latch; with PSR the SURF write also leaves self
@@ -2954,7 +3063,7 @@ public:
                           kIOWSAA_Accelerated==1&&kIOWSAA_Unaccelerated==0,"WSAA SDK contract");
             const uint32_t st = (uint32_t)value & kIOWSAA_StateMask;
             hdmiWsAction=XeHdmiReview::wsAction((uint32_t)value);
-            if(hdmiWsAction==XeHdmiReview::SleepWs)hdmiTransition(true,true);
+            if(hdmiWsAction==XeHdmiReview::SleepWs)hdmiTransition(true,true,true);
             fWsaa = (uint32_t)value; fWsAsleep = st == kIOWSAA_Sleep;
             if (fBig && !fWsAsleep) bigShow();
             XIFBLOG("power: WindowServer WSAA %08lx (state %u)", (unsigned long)value, st);
@@ -3057,8 +3166,11 @@ public:
             const bool sleepTest=PE_parse_boot_argn("-xefbsleep",&sleep,sizeof sleep);
             if(opt==1&&!XeHdmiReview::pmExplicitOff(pmExplicit,pm))
                 XIFBLOG("HDMI opt-in refused: requires explicit xegfxpm=0 (present=%u value=%u)",unsigned(pmExplicit),pm);
-            fHdmiWant=XeHdmiReview::pmExplicitOff(pmExplicit,pm)&&XeHdmiProfile::requested(opt,native,noFlip,mux||pm||sleepTest,
-                XeHdmiProfile::dellBoard(fDevice,d->configRead8(8),d->configRead32(0x2c)));
+            const bool board=XeHdmiProfile::dellBoard(fDevice,d->configRead8(8),d->configRead32(0x2c));
+            if(opt==1&&(!board||native!=1||!noFlip||mux||sleepTest))
+                XIFBLOG("HDMI opt-in refusal: board=%u native=%u noflip=%u mux=%u sleepTest=%u",
+                    unsigned(board),native,unsigned(noFlip),mux,unsigned(sleepTest));
+            fHdmiWant=XeHdmiReview::pmExplicitOff(pmExplicit,pm)&&XeHdmiProfile::requested(opt,native,noFlip,mux||pm||sleepTest,board);
         }
         // System Profiler names the GPU from the PCI device's "model"; without it About This Mac shows a bare "Display"
         if (!provider->getProperty("model")) {
@@ -3120,7 +3232,11 @@ public:
         blSetup(OSDynamicCast(IOPCIDevice, provider));
         if(fHdmiWant&&fR)fHdmiRoute=hdmiVbt(OSDynamicCast(IOPCIDevice,provider));
         fHdmiProfile=XeHdmiProfile::admitted(fHdmiWant,fR!=nullptr,fHdmiRoute);
-        if(fHdmiProfile&&!hdmiControllerIdentity(OSDynamicCast(IOPCIDevice,provider)))fHdmiProfile=false;
+        if(fHdmiProfile&&!hdmiControllerIdentity(OSDynamicCast(IOPCIDevice,provider))){
+            XIFBLOG("HDMI opt-in refused: controller identity");fHdmiProfile=false;
+        }
+        if(fHdmiWant&&!fHdmiProfile)XIFBLOG("HDMI opt-in refused: unavailable MMIO or unsupported VBT/controller");
+        {unsigned boot=0;fHdmiBootWant=fHdmiProfile&&PE_parse_boot_argn("xeintelfbhdmiboot",&boot,sizeof boot)&&boot==1;}
         if(fHdmiWant)note("XeFBHDMIProfile","admitted=%u port=%u DDC=%u PHY level=%u",
             fHdmiProfile?1u:0u,fHdmiRoute.port,fHdmiRoute.pin,fHdmiRoute.level);
         modeSetup();
@@ -3132,11 +3248,14 @@ public:
         powerNote();
         powerStart();
         if (!fVblLock) fVblLock = IOLockAlloc();
-        return IONDRVFramebuffer::start(provider);
+        const bool started=IONDRVFramebuffer::start(provider);
+        if(started)hdmiBootStart();
+        return started;
     }
     void stop(IOService *provider) override {
         if(fHdmiProfile&&fPowerLock){
             IOLockLock(fPowerLock);fHdmiStopping=true;(void)hdmiStopLocked();
+            if(fHdmiBootCall)thread_call_cancel(fHdmiBootCall);
             const bool publishing=fHdmiPublishing;IOLockUnlock(fPowerLock);
             // Never hold the hardware lock across child termination. If
             // attach/start/registration is in flight, its publisher retires
@@ -3344,11 +3463,35 @@ int XeGfxIntelFramebuffer::hdmiPrepareProgressCtl(struct sysctl_oid*,void*,int,s
     const uint32_t result=__atomic_load_n(&f->fHdmiPrepareResult,__ATOMIC_ACQUIRE);
     char out[100]={};
     const uint32_t gates=__atomic_load_n(&f->fHdmiPrepareGates,__ATOMIC_ACQUIRE);
-    snprintf(out,sizeof out,"PR4-R3 step=%u result=%08x gates=%02x",unsigned(step),unsigned(result),unsigned(gates));
+    snprintf(out,sizeof out,"HDMI step=%u result=%08x gates=%02x",unsigned(step),unsigned(result),unsigned(gates));
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_debug,OID_AUTO,xefb_hdmi_prepare_progress,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,
-    nullptr,0,XeGfxIntelFramebuffer::hdmiPrepareProgressCtl,"A","HDMI PR4-R3 one-shot publication progress (no hardware lock)");
+    nullptr,0,XeGfxIntelFramebuffer::hdmiPrepareProgressCtl,"A","HDMI one-shot publication progress (no hardware lock)");
+int XeGfxIntelFramebuffer::hdmiBootInfoCtl(struct sysctl_oid*,void*,int,struct sysctl_req *req){
+    auto *f=gFb;if(!f||!f->fHdmiProfile)return ENOTSUP;
+    if(req->newptr)return EPERM;
+    char out[160]={};IOLockLock(f->fPowerLock);
+    snprintf(out,sizeof out,"HDMI opt=%u state=%u polls=%u prepare=%u irqGuard=%u wsPreserved=%u",
+        f->fHdmiBootWant?1u:0u,unsigned(__atomic_load_n(&f->fHdmiBootResult,__ATOMIC_ACQUIRE)),
+        unsigned(__atomic_load_n(&f->fHdmiBootPolls,__ATOMIC_ACQUIRE)),
+        unsigned(__atomic_load_n(&f->fHdmiPrepareStep,__ATOMIC_ACQUIRE)),
+        f->fHdmiEarlyIrqOk?1u:0u,f->fHdmiWsPreserved);
+    IOLockUnlock(f->fPowerLock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_debug,OID_AUTO,xefb_hdmi_boot_info,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,
+    nullptr,0,XeGfxIntelFramebuffer::hdmiBootInfoCtl,"A","HDMI early preparation and interrupt guard receipt");
+int XeGfxIntelFramebuffer::hdmiDrainCtl(struct sysctl_oid*,void*,int,struct sysctl_req *req){
+    auto *f=gFb;if(!f||!f->fHdmiProfile||!f->fPowerLock)return ENOTSUP;
+    if(req->newptr)return EPERM;
+    unsigned terminal=0,vbl=0,deferred=0,wake=0;IOLockLock(f->fPowerLock);
+    if(f->fHdmiFb)f->fHdmiFb->drainInfo(terminal,vbl,deferred,wake);
+    IOLockUnlock(f->fPowerLock);char out[128]={};
+    snprintf(out,sizeof out,"terminalOffline=%u drainVbl=%u deferredTicks=%u wakeDrain=%u",terminal,vbl,deferred,wake);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_debug,OID_AUTO,xefb_hdmi_drain,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,
+    nullptr,0,XeGfxIntelFramebuffer::hdmiDrainCtl,"A","HDMI terminal retirement receipt");
 int XeGfxIntelFramebuffer::panelTestCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
     int v = gFb ? (int)gFb->fPanelTestS : 0, e = sysctl_handle_int(oidp, &v, 0, req);
@@ -3459,7 +3602,7 @@ void XeGfxIntelFramebuffer::powerStart()
     fPanelCall = thread_call_allocate(&XeGfxIntelFramebuffer::panelTest, this);
     fDownCall = thread_call_allocate(&XeGfxIntelFramebuffer::downWait, this);
     gFb = this; fFwClkreq = rd(XIFB_CLKREQ); fFwDcpr2 = rd(XIFB_DCPR2); fFwWells = rd(XIFB_PWR_DRIVER);
-    if(fHdmiProfile){sysctl_register_oid(&sysctl__debug_xefb_hdmi_probe);sysctl_register_oid(&sysctl__debug_xefb_hdmi_prepare_progress);}
+    if(fHdmiProfile){sysctl_register_oid(&sysctl__debug_xefb_hdmi_probe);sysctl_register_oid(&sysctl__debug_xefb_hdmi_prepare_progress);sysctl_register_oid(&sysctl__debug_xefb_hdmi_boot_info);sysctl_register_oid(&sysctl__debug_xefb_hdmi_drain);}
     sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info); sysctl_register_oid(&sysctl__debug_xefb_reg);
     sysctl_register_oid(&sysctl__debug_xefb_sleep_info); sysctl_register_oid(&sysctl__debug_xefb_panel_test);
     PE_parse_boot_argn("xeintelfbscalerfix", &gScalerFix, sizeof gScalerFix);
