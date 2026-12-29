@@ -41,8 +41,8 @@ int main(int c, char **v) { @autoreleasepool {
 	bool intel = c == 2 && !strcmp(v[1], "intel"); if (!intel && !(c == 2 && !strcmp(v[1], "comum"))) { puts("uso: copia-viva comum | intel"); return 2; }
 	void *p = NULL; id<MTLBuffer> b = nil;
 	if (intel) {
-		char s[16] = ""; printf("Isto pode derrubar o Mac na hora. Salve tudo e feche os apps. Digite SIM para seguir: "); fflush(stdout);
-		if (!fgets(s, sizeof s, stdin) || strcmp(s, "SIM\n")) { puts("cancelado"); return 3; }
+		char s[16] = ""; printf("Isto pode derrubar o Mac na hora. Salve tudo e feche os apps.\nPara rodar, digite sim e aperte Enter: "); fflush(stdout);
+		if (!fgets(s, sizeof s, stdin) || strcasecmp(s, "sim\n")) { puts("cancelado"); return 3; }
 		sync();
 		for (id<MTLDevice> d in MTLCopyAllDevices()) if ([d.name containsString:@"Intel"]) b = [d newBufferWithLength:SIZE options:MTLResourceStorageModeShared];
 		p = b.contents;
