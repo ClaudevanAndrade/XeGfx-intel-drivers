@@ -27,6 +27,7 @@ LISTA = [
     ('navegador', 'voce', 0, 'YouTube em tela cheia 2 min no Safari e no Chrome, entrando e saindo'),
     ('jogo', 'voce', 0, 'abrir um jogo Unity (Hollow Knight) e jogar 2 min com a tela na Intel'),
     ('sono', 'voce', 0, 'fechar a tampa por 2 min e abrir: imagem, som e janelas normais'),
+    ('memoria', 'voce', 0, 'out/copia-viva intel, com tudo salvo: um programa sai com outro ainda usando a memoria dele (issue 32); se falhar, o Mac cai'),
     ('energia', 'voce', 0, 'python3 g15/medir/medir.py uso parado janela (~13 min, Claude fechado), comparado com a versao anterior'),
     ('noite', 'voce', 1, 'uma noite dormindo com esta versao (4 h ou mais)'),
     ('dia', 'voce', 1, 'um dia de uso normal com esta versao'),
@@ -161,6 +162,9 @@ def confere(nome):
     if nome == 'sono': s = dormiu(); return ('' if s and max(s) >= 60 else 'nao achei nenhum sono de 1 min ou mais desde a instalacao'), f'{len(s)} descidas, a maior de {max(s or [0]) / 60:.0f} min'
     if nome == 'noite': s = sum(dormiu()); return ('' if s >= 4 * 3600 else 'so achei %.1f h de sono desde a instalacao' % (s / 3600)), f'{s / 3600:.1f} h dormindo'
     if nome == 'dia': s = (time.time() - os.path.getmtime(INST) - sum(dormiu())) / 3600; return ('' if s >= 6 else f'so {s:.1f} h acordado desde a instalacao'), f'{s:.1f} h acordado'
+    if nome == 'memoria':
+        t = roda(['sysctl', '-n', 'debug.xegfx_copies'])[0].strip(); n = dict(re.findall(r'(alone|now|made|back) (-?\d+)', t))
+        return ('' if int(n.get('made', 0)) > 0 and n['made'] == n['back'] and int(n['alone']) > 0 else 'nesta partida o driver nao segurou e devolveu a memoria de ninguem: out/copia-viva intel'), t
     if nome == 'energia':
         def achados(v): return {c: [f for f in sorted(glob.glob(f'{RAIZ}/out/medir/uso-{c}-*.tsv')) if (lambda t: (f'# versao={v}\n' in t) if v else (f'# versao={versao()}\n' not in t))(open(f, encoding='utf-8').read(3000)) and re.search(r'^# minutos=([5-9]|\d\d)', open(f, encoding='utf-8').read(3000), re.M)] for c in ('parado', 'janela')}
         a, o = achados(versao()), achados('')
