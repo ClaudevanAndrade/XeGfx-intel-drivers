@@ -28,6 +28,9 @@ struct xg_vm_xmem {
 	IOMemoryDescriptor *md;
 	IOMemoryMap *map;
 	bool prepared;		/* md is wired (a user page hold): complete() before the release */
+	IOMemoryMap *look;	/* a look at a process mapping's memory from the kernel, to count its users (xg_vm_x_copies) */
+	mach_vm_size_t looklen;
+	int cache;
 };
 
 static IOOptionBits
@@ -173,7 +176,100 @@ xg_vm_x_map_user(const unsigned long long *pa, const unsigned long long *len, un
     unsigned long long *uaddr)
 {
 	/* the ioctl runs on the caller's thread, so current_task() is the process that asked */
-	return xg_vm_map_ranges(current_task(), pa, len, n, cache, writable, uaddr);
+	xg_vm_xmem_t xm = xg_vm_map_ranges(current_task(), pa, len, n, cache, writable, uaddr);
+
+	if (xm != nullptr) {
+		/* IOKit keeps one range as one piece, and mapping a part of it again would cut the piece to that part, under
+		 * whoever still uses the rest (vm_object_populate_with_private); of several ranges a page is enough */
+		xm->looklen = n == 1 ? len[0] : PAGE_SIZE;
+		xm->cache = cache;
+	}
+	return xm;
+}
+
+int xg_vm_alone = -1;
+unsigned int xg_vm_left_n;
+unsigned long long xg_vm_left_bytes, xg_vm_left_made, xg_vm_left_back;
+
+/* the references macOS counts on the memory behind a kernel mapping; the short record has them for one piece too, and does
+ * not walk the pages. -1: it did not say */
+static int
+xg_vm_refs(IOMemoryMap *m)
+{
+	mach_vm_address_t a = m->getAddress(), at = a;
+	mach_vm_size_t s = 0;
+	vm_region_top_info_data_t ti;
+	mach_msg_type_number_t cnt = VM_REGION_TOP_INFO_COUNT;
+	mach_port_t obj = MACH_PORT_NULL;
+
+	if (mach_vm_region(get_task_map(kernel_task), &a, &s, VM_REGION_TOP_INFO, (vm_region_info_t)&ti, &cnt, &obj) !=
+	    KERN_SUCCESS || a > at || at - a >= s || ti.ref_count == 0)
+		return -1;
+	return (int)ti.ref_count;
+}
+
+static IOMemoryMap *
+xg_vm_look(IOMemoryDescriptor *md, mach_vm_size_t len, int cache)
+{
+	return md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapUnique | kIOMapReadOnly | xg_vm_cacheopt(cache),
+	    0, len);
+}
+
+extern "C" int
+xg_vm_x_copies(xg_vm_xmem_t xm)
+{
+	if (xm->map != nullptr) {
+		xm->map->release();
+		xm->map = nullptr;
+	}
+	if (xg_vm_alone < 0)
+		return 0;
+	if (xm->look == nullptr && (xm->look = xg_vm_look(xm->md, xm->looklen, xm->cache)) == nullptr)
+		return -1;	/* no addresses left just now: not known, so not given back */
+	const int refs = xg_vm_refs(xm->look);
+
+	return refs < 0 ? -1 : refs > xg_vm_alone ? refs - xg_vm_alone : 0;
+}
+
+/* the count of n ranges over two pages of our own, alone and with a second user; -1 when the second one does not show */
+static int
+xg_vm_alone_of(addr64_t pa, unsigned int n)
+{
+	const mach_vm_size_t page = PAGE_SIZE, len = n == 1 ? 2 * page : page;
+	IOAddressRange r[2] = { { pa, len }, { pa + page, page } };
+	IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRanges(r, n, kIODirectionInOut | kIOMemoryTypePhysical64 |
+	    kIOMemoryMapperNone, nullptr);
+	IOMemoryMap *one = md ? xg_vm_look(md, len, XG_VM_CACHE_WB) : nullptr;
+	const int alone = one ? xg_vm_refs(one) : -1;
+	IOMemoryMap *two = one ? xg_vm_look(md, len, XG_VM_CACHE_WB) : nullptr;
+	const int both = two ? xg_vm_refs(one) : -1;
+
+	if (two)
+		two->release();
+	const int after = one ? xg_vm_refs(one) : -1;
+
+	if (one)
+		one->release();
+	if (md)
+		md->release();
+	return alone > 0 && both == alone + 1 && after == alone ? alone : -1;
+}
+
+extern "C" void
+xg_vm_x_copies_init(void)
+{
+	IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut |
+	    kIOMemoryPhysicallyContiguous, 2 * PAGE_SIZE, 0xfffffffffffff000ull);
+	IOByteCount seg = 0;
+	const addr64_t pa = b ? b->getPhysicalSegment(0, &seg, kIOMemoryMapperNone) : 0;
+	const int one = pa ? xg_vm_alone_of(pa, 1) : -1, many = pa ? xg_vm_alone_of(pa, 2) : -1;
+
+	if (b)
+		b->release();
+	xg_vm_alone = one == many ? one : -1;
+	if (xg_vm_alone < 0)
+		xg_printf("xegfx: map: this macOS does not count the users of GPU memory (%d, %d): given back without asking\n",
+		    one, many);
 }
 
 /* a kernel mapping at an address IOKit picks; overlaying a reserved range (xg_vm_x_map_at) fails inside the pageable
@@ -320,6 +416,8 @@ xg_vm_x_release(xg_vm_xmem_t xm)
 		return;
 	if (xm->map)
 		xm->map->release();
+	if (xm->look)
+		xm->look->release();
 	if (xm->md) {
 		if (xm->prepared)
 			xm->md->complete();

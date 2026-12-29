@@ -4,6 +4,11 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## rodgod-rr 0.3.2 (not released yet; 0.3.2-beta.2 is a pre-release of it)
 
+- **A panic when a program ends while another one still uses its GPU memory** (`pmap_recycle_page: page ... is referenced`, [#32](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/32)). Not in 0.3.2-beta.2.
+  A program can hand a buffer's memory to another one, as macOS's own services do with pictures. The driver maps its buffers by physical address, and macOS does not keep such pages for the second program:
+  when the first one ended, the driver gave them back while they were still mapped, and macOS panicked. A small buffer went back to the driver's own store instead, so the second program could see somebody else's picture.
+  Now the driver ends the program's mapping, asks macOS how many still have the memory, and keeps the pages until the last one lets go (`debug.xegfx_copies` counts them). If a macOS does not answer that question, nothing changes there and the log says so.
+  Reproduced on the G15 with macOS 26.7.5 and 0.3.2-beta.2; `-xegfxvmloose` does not avoid it. Tested outside the kernel (`tools/tests/test_xg_copies.sh`), not on a Mac yet. Whether the other panics of that issue have the same cause is not known.
 - **Display 13: the black screen after a real S3 sleep, where the firmware runs the panel from the CMTG** ([#39](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/39)). The firmware of an XPS 13 9320 (`a7a0`) has transcoder A
   follow a separate timing generator, the CMTG. S3 stops it, and the driver wrote the "follow it" bit back: the link trained, but no frame was ever sent. The readings of issue 39 show the generator on before the sleep and off after it.
   When the panel comes back and the generator is off, the transcoder now runs on its own timing. Nothing changes while the generator runs, or on a laptop whose firmware does not use it.
@@ -31,7 +36,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   [#32](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/32)). The blocks of 16 pages were asked for as one physically contiguous piece. For that macOS searches its memory and may move other pages out of the way,
   and only with those requests did a laptop with 64 GB panic. The new blocks need no neighbouring pages, so macOS takes them from its list of free pages, as it does for a single page. With more than 48 GB of memory,
   where the blocks are off, `-xegfxvmloose` turns them on in this form only. The GPU cannot use 64 KB pages for such a picture. On the G15 (16 GB, 3 alternating pairs, no GPU failure): four new 3840x2160 pictures take 29.1 ms instead of 36.0, one alone takes the same 5.7 ms,
-  and a new 1920x1080 one 2.1 ms instead of 1.9. The GPU reads such a picture up to 1 % slower. Whether it avoids those panics is not known.
+  and a new 1920x1080 one 2.1 ms instead of 1.9. The GPU reads such a picture up to 1 % slower. It does not avoid the panic of that issue whose cause is known now (the first entry above).
 - **A sleep no longer ends in a panic when the GPU cannot go idle** ([#44](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/44)). Before a sleep the driver waited, with no limit, for the GPU's engines to park. A reference that never goes away held that wait until macOS panicked after 180 seconds.
   Now it waits 5 seconds and leaves the GPU up (`the GPU stays up` in the log); the Mac sleeps with it on. Reproduced and tested outside the kernel (`tools/tests/test_xg_pm_down.sh`), not on the laptop of that issue.
 - **A GPU that the driver had given up on is started again** ([#39](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/39), [#44](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/44)). When a full reset fails, i915 refuses all work from then on. WindowServer dies of it, the next one finds no Metal device, and the screen stayed black until a restart.

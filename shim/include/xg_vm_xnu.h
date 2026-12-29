@@ -49,6 +49,22 @@ xg_vm_xmem_t xg_vm_x_map_kernel(const unsigned long long *pa, const unsigned lon
 /* map n physical ranges, in order, into the calling process (writable or read-only); *uaddr gets the address */
 xg_vm_xmem_t xg_vm_x_map_user(const unsigned long long *pa, const unsigned long long *len, unsigned int n, int cache,
     int writable, unsigned long long *uaddr);
+/*
+ * Issue 32: a process can hand such memory to another one (mach_make_memory_entry_64, mach_vm_remap, XPC) and end first.
+ * macOS sees pages of a device there, so the other one's mapping does not keep them: given back, they are found still
+ * mapped and the Mac panics (pmap_recycle_page), or somebody else's data shows up in them.
+ * xg_vm_x_copies ends the caller's own mapping, which is the first half of its release, and says whether anybody else
+ * still has the memory: 0, nobody: release it and give the pages back. Not 0: keep the handle and the pages, ask again later.
+ * Once the caller's mapping is gone nobody can make a first copy any more, so a 0 stays a 0.
+ */
+int xg_vm_x_copies(xg_vm_xmem_t xm);
+/* finds out what the count is for memory that only we have, and that one more user shows in it; call once before the first
+ * mapping. When this macOS does not tell, xg_vm_x_copies always says 0, as before */
+void xg_vm_x_copies_init(void);
+/* debug.xegfx_copies: that count (-1: cannot tell); mappings that ended with a copy in use: now, their bytes, all, given back */
+extern int xg_vm_alone;
+extern unsigned int xg_vm_left_n;
+extern unsigned long long xg_vm_left_bytes, xg_vm_left_made, xg_vm_left_back;
 
 /* kernel pages of [va, va + n pages) that have a page table entry now (the lookup faults nothing in); when bits is not
  * NULL it gets "1 0 1 ..." (2 * n bytes) */
