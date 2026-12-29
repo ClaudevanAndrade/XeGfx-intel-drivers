@@ -208,11 +208,12 @@ xg_vm_refs(IOMemoryMap *m)
 	return (int)ti.ref_count;
 }
 
+/* not kIOMapUnique: of physical ranges that is a mapping of a new descriptor, with a memory object of its own, whose users
+ * are never the process's (IOMemoryDescriptor::makeMapping) */
 static IOMemoryMap *
 xg_vm_look(IOMemoryDescriptor *md, mach_vm_size_t len, int cache)
 {
-	return md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapUnique | kIOMapReadOnly | xg_vm_cacheopt(cache),
-	    0, len);
+	return md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly | xg_vm_cacheopt(cache), 0, len);
 }
 
 extern "C" int
@@ -231,45 +232,47 @@ xg_vm_x_copies(xg_vm_xmem_t xm)
 	return refs < 0 ? -1 : refs > xg_vm_alone ? refs - xg_vm_alone : 0;
 }
 
-/* the count of n ranges over two pages of our own, alone and with a second user; -1 when the second one does not show */
+/* the count of n ranges over two pages of our own, while a second mapping has them (with) and after it ended; -1: when it
+ * did not show, or did not go away again */
 static int
-xg_vm_alone_of(addr64_t pa, unsigned int n)
+xg_vm_alone_of(addr64_t pa, unsigned int n, int *with, int *after)
 {
 	const mach_vm_size_t page = PAGE_SIZE, len = n == 1 ? 2 * page : page;
 	IOAddressRange r[2] = { { pa, len }, { pa + page, page } };
 	IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRanges(r, n, kIODirectionInOut | kIOMemoryTypePhysical64 |
 	    kIOMemoryMapperNone, nullptr);
-	IOMemoryMap *one = md ? xg_vm_look(md, len, XG_VM_CACHE_WB) : nullptr;
-	const int alone = one ? xg_vm_refs(one) : -1;
-	IOMemoryMap *two = one ? xg_vm_look(md, len, XG_VM_CACHE_WB) : nullptr;
-	const int both = two ? xg_vm_refs(one) : -1;
+	/* the writable one stands for the process's mapping, and comes first: IOKit keeps the rights of the first one */
+	IOMemoryMap *other = md ? md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | xg_vm_cacheopt(XG_VM_CACHE_WB), 0,
+	    len) : nullptr;
+	IOMemoryMap *look = other ? xg_vm_look(md, len, XG_VM_CACHE_WB) : nullptr;
 
-	if (two)
-		two->release();
-	const int after = one ? xg_vm_refs(one) : -1;
-
-	if (one)
-		one->release();
+	*with = look ? xg_vm_refs(look) : -2;
+	if (other)
+		other->release();
+	*after = look ? xg_vm_refs(look) : -2;
+	if (look)
+		look->release();
 	if (md)
 		md->release();
-	return alone > 0 && both == alone + 1 && after == alone ? alone : -1;
+	return *after > 0 && *with == *after + 1 ? *after : -1;
 }
 
 extern "C" void
 xg_vm_x_copies_init(void)
 {
 	IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut |
-	    kIOMemoryPhysicallyContiguous, 2 * PAGE_SIZE, 0xfffffffffffff000ull);
+	    kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone, 2 * PAGE_SIZE, 0xfffffffffffff000ull);
 	IOByteCount seg = 0;
 	const addr64_t pa = b ? b->getPhysicalSegment(0, &seg, kIOMemoryMapperNone) : 0;
-	const int one = pa ? xg_vm_alone_of(pa, 1) : -1, many = pa ? xg_vm_alone_of(pa, 2) : -1;
+	int w[2] = { -3, -3 }, a[2] = { -3, -3 };
+	const int one = pa ? xg_vm_alone_of(pa, 1, &w[0], &a[0]) : -1, many = pa ? xg_vm_alone_of(pa, 2, &w[1], &a[1]) : -1;
 
 	if (b)
 		b->release();
 	xg_vm_alone = one == many ? one : -1;
-	if (xg_vm_alone < 0)
-		xg_printf("xegfx: map: this macOS does not count the users of GPU memory (%d, %d): given back without asking\n",
-		    one, many);
+	/* the numbers say which step failed: -3 no memory, -2 no mapping, -1 no answer */
+	xg_printf("xegfx: map: users of GPU memory: %s (one block %d then %d, several %d then %d)\n", xg_vm_alone > 0 ?
+	    "counted" : "NOT counted by this macOS, memory given back without asking", w[0], a[0], w[1], a[1]);
 }
 
 /* a kernel mapping at an address IOKit picks; overlaying a reserved range (xg_vm_x_map_at) fails inside the pageable

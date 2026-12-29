@@ -41,22 +41,27 @@ struct IOAddressRange { u64 address, length; };
 struct Obj { std::atomic<int> rc{ 1 }; virtual ~Obj() {} void release() { if (!--rc) delete this; } };
 struct IOMemoryMap;
 struct IOMemoryDescriptor : Obj {
-	std::vector<IOAddressRange> r; Object *o = nullptr; unsigned cache = 0;
+	std::vector<IOAddressRange> r; Object *o = nullptr; unsigned cache = 0; bool writable = false; std::vector<IOMemoryMap *> had;
 	IOMemoryDescriptor() { mds++; }
 	static IOMemoryDescriptor *withAddressRanges(IOAddressRange *r, unsigned n, IOOptionBits, void *) { auto *m = new IOMemoryDescriptor; m->r.assign(r, r + n); return m; }
 	IOMemoryMap *createMappingInTask(task_t t, mach_vm_address_t, IOOptionBits opt, mach_vm_size_t off, mach_vm_size_t len);
 	~IOMemoryDescriptor() override { std::lock_guard<std::recursive_mutex> l(vm); if (o) { unref(o); unref(o); } mds--; }
 };
 struct IOMemoryMap : Obj {
-	IOMemoryDescriptor *md; mach_vm_address_t a; mach_vm_address_t getAddress() { return a; }
-	~IOMemoryMap() override { leave(a); md->release(); }
+	IOMemoryDescriptor *md; mach_vm_address_t a; task_t t; unsigned opt; mach_vm_size_t len; mach_vm_address_t getAddress() { return a; }
+	~IOMemoryMap() override { std::lock_guard<std::recursive_mutex> l(vm); leave(a); for (auto &m : md->had) if (m == this) { m = md->had.back(); md->had.pop_back(); break; } md->release(); }
 };
 IOMemoryMap *IOMemoryDescriptor::createMappingInTask(task_t t, mach_vm_address_t, IOOptionBits opt, mach_vm_size_t off, mach_vm_size_t len) {
 	std::lock_guard<std::recursive_mutex> l(vm); if (t == kernel_task && nova) return nullptr;
-	if (!o) { o = new Object; objects++; o->refs = 2; o->one = r.size() == 1; for (auto &x : r) for (u64 p = 0; p < x.length; p += PAGE_SIZE) o->pages.push_back(x.address + p); cache = opt & 0xf00; }
+	if (opt & kIOMapUnique) {	// makeMapping(): of physical memory it is a new descriptor of one range, or nothing
+		std::vector<addr64_t> p; for (auto &x : r) for (u64 q = 0; q < x.length; q += PAGE_SIZE) p.push_back(x.address + q); for (u64 i = PAGE_SIZE; i < len; i += PAGE_SIZE) if (p[(off + i) / PAGE_SIZE] != p[off / PAGE_SIZE] + i) return nullptr;
+		IOAddressRange one = { p[off / PAGE_SIZE], len }; auto *d = withAddressRanges(&one, 1, 0, nullptr); auto *m = d->createMappingInTask(t, 0, opt & ~kIOMapUnique, 0, len); d->release(); return m; }
+	for (auto *m : had) if (m->t == t && !((m->opt ^ opt) & (kIOMapReadOnly | 0xf00)) && !off && m->len == len) { m->rc++; return m; }	// copyCompatible(): the same mapping again
+	if (!o) { writable = !(opt & kIOMapReadOnly); o = new Object; objects++; o->refs = 2; o->one = r.size() == 1; for (auto &x : r) for (u64 p = 0; p < x.length; p += PAGE_SIZE) o->pages.push_back(x.address + p); cache = opt & 0xf00; }
 	MUST((opt & 0xf00) == cache, "two cache modes for the same memory"); MUST(len && off + len <= o->pages.size() * PAGE_SIZE, "mapped past the memory's end");
+	if (t == kernel_task && !(opt & kIOMapReadOnly) && !writable) return nullptr;	// the first mapping's rights are everybody's: the write fault fails
 	if (o->one) o->size = len;	// vm_object_populate_with_private
-	auto *m = new IOMemoryMap; m->md = this; rc++; m->a = enter(o, off, len, t);
+	auto *m = new IOMemoryMap; m->md = this; rc++; m->a = enter(o, off, len, t); m->t = t; m->opt = opt; m->len = len; had.push_back(m);
 	if (t == kernel_task) { for (mach_vm_size_t p = 0; p < len; p += PAGE_SIZE) touch(m->a, p); }
 	return m;
 }
@@ -78,9 +83,9 @@ static thread_local task_t me = 1; static task_t current_task() { return me; }
 static std::atomic<int> logs; static int xg_printf(const char *, ...) { logs++; return 0; }
 #define printk xg_printf
 static void IOFree(void *p, size_t) { free(p); }
-static xg_vm_xmem_t xg_vm_map_ranges(task_t t, const unsigned long long *pa, const unsigned long long *len, unsigned n, int cache, int, unsigned long long *addr) {
+static xg_vm_xmem_t xg_vm_map_ranges(task_t t, const unsigned long long *pa, const unsigned long long *len, unsigned n, int cache, int writable, unsigned long long *addr) {
 	std::vector<IOAddressRange> r; mach_vm_size_t size = 0; for (unsigned i = 0; i < n; i++) { r.push_back({ pa[i], len[i] }); size += len[i]; }
-	auto *md = IOMemoryDescriptor::withAddressRanges(r.data(), n, 0, nullptr); auto *map = md->createMappingInTask(t, 0, kIOMapAnywhere | xg_vm_cacheopt(cache), 0, size);
+	auto *md = IOMemoryDescriptor::withAddressRanges(r.data(), n, 0, nullptr); auto *map = md->createMappingInTask(t, 0, kIOMapAnywhere | xg_vm_cacheopt(cache) | (writable ? 0 : kIOMapReadOnly), 0, size);
 	auto *x = (xg_vm_xmem_t)calloc(1, sizeof(xg_vm_xmem)); x->md = md; x->map = map; *addr = map->a; return x; }
 extern "C" {
 #include "real_xnu.cpp"
@@ -116,9 +121,9 @@ struct xg_drm_munmap { u64 addr, size; };
 // ---- processes
 static std::atomic<u64> nextpa{ 0x10000000 };
 static drm_i915_gem_object *buffer(unsigned pages, bool loose) { auto *o = new drm_i915_gem_object; bufs++; u64 p = nextpa.fetch_add(4 * PAGE_SIZE * pages); for (unsigned i = 0; i < pages; i++) o->pages.push_back(p + (loose ? 2 : 1) * PAGE_SIZE * i); return o; }
-static xg_map *mapit(void *key, drm_i915_gem_object *o, int cache = XG_VM_CACHE_WB) {	// the end of xg_map_mmap()
+static xg_map *mapit(void *key, drm_i915_gem_object *o, int cache = XG_VM_CACHE_WB, int writable = 1) {	// the end of xg_map_mmap()
 	std::vector<unsigned long long> pa, len; for (auto p : o->pages) if (!pa.empty() && pa.back() + len.back() == p) len.back() += PAGE_SIZE; else { pa.push_back(p); len.push_back(PAGE_SIZE); }
-	auto *m = (xg_map *)calloc(1, sizeof(xg_map)); unsigned long long a = 0; o->refs++; o->pins++; m->xm = xg_vm_x_map_user(pa.data(), len.data(), (unsigned)pa.size(), cache, 1, &a); m->addr = a; m->size = o->pages.size() * PAGE_SIZE; m->key = key; m->obj = o;
+	auto *m = (xg_map *)calloc(1, sizeof(xg_map)); unsigned long long a = 0; o->refs++; o->pins++; m->xm = xg_vm_x_map_user(pa.data(), len.data(), (unsigned)pa.size(), cache, writable, &a); m->addr = a; m->size = o->pages.size() * PAGE_SIZE; m->key = key; m->obj = o;
 	mutex_lock(&xg_maps_lock); list_add(&m->link, &xg_maps); mutex_unlock(&xg_maps_lock); for (size_t i = 0; i < o->pages.size(); i++) touch(a, i * PAGE_SIZE); return m; }
 static mach_vm_address_t handon(xg_map *m, task_t to) {	// a memory entry, mapped by another process (or the same one)
 	std::lock_guard<std::recursive_mutex> l(vm); Object *o = maps.at(m->addr).o; mach_vm_address_t a = enter(o, 0, m->size, to); for (u64 p = 0; p < m->size; p += PAGE_SIZE) touch(a, p); return a; }
@@ -132,20 +137,20 @@ static void clean(const char *w) { MUST(!bufs && !objects && !mds && maps.empty(
 
 int main() {
 	xg_i915_map_init_test(); MUST(xg_vm_alone == 3, "alone is %d", xg_vm_alone); clean("start");
-	for (int loose = 0; loose < 2; loose++) for (unsigned pages : { 1u, 2u, 16u, 700u }) for (int cache : { XG_VM_CACHE_WB, XG_VM_CACHE_WC }) {
-		void *k = (void *)5; char w[80]; snprintf(w, sizeof w, "%u pages, %s, cache %d", pages, loose ? "loose" : "one block", cache);
-		auto *o = buffer(pages, loose); auto *m = mapit(k, o, cache); xg_drm_munmap u = { m->addr, m->size };			// nobody else: given back at once
+	for (int loose = 0; loose < 2; loose++) for (unsigned pages : { 1u, 2u, 16u, 700u }) for (int cache : { XG_VM_CACHE_WB, XG_VM_CACHE_WC }) for (int rw = 0; rw < 2; rw++) {
+		void *k = (void *)5; char w[80]; snprintf(w, sizeof w, "%u pages, %s, cache %d, %s", pages, loose ? "loose" : "one block", cache, rw ? "written" : "read only");
+		auto *o = buffer(pages, loose); auto *m = mapit(k, o, cache, rw); xg_drm_munmap u = { m->addr, m->size };			// nobody else: given back at once
 		me = 5; MUST(!xg_map_munmap(k, &u), "%s: munmap", w); done(o); clean(w); MUST(!xg_left_work.due, "%s: the worker has nothing to do", w);
-		o = buffer(pages, loose); mapit(k, o, cache); exits(k, { o }); clean(w);
-		o = buffer(pages, loose); m = mapit(k, o, cache); auto c = handon(m, 6); exits(k, { o });					// a copy outlives the process
+		o = buffer(pages, loose); mapit(k, o, cache, rw); exits(k, { o }); clean(w);
+		o = buffer(pages, loose); m = mapit(k, o, cache, rw); auto c = handon(m, 6); exits(k, { o });					// a copy outlives the process
 		MUST(xg_vm_left_n == 1 && bufs == 1 && xg_vm_left_bytes == pages * PAGE_SIZE, "%s: the copy's memory was not kept", w);
 		for (int i = 0; i < 3; i++) { second(); MUST(bufs == 1 && xg_left_work.due, "%s: gave up on the copy", w); }
 		for (unsigned p = 0; p < pages; p++) MUST(touch(c, p * PAGE_SIZE), "%s: the copy lost page %u", w, p);
 		auto c2 = enter(maps.at(c).o, 0, pages * PAGE_SIZE, 7); leave(c); second(); MUST(bufs == 1, "%s: a copy of the copy", w);	// handed on again
 		leave(c2); second(); clean(w); MUST(!xg_left_work.due, "%s: the worker went on", w);
-		o = buffer(pages, loose); m = mapit(k, o, cache); c = handon(m, 5); u = { m->addr, m->size }; MUST(!xg_map_munmap(k, &u), "munmap"); done(o);	// a second address in the same process
+		o = buffer(pages, loose); m = mapit(k, o, cache, rw); c = handon(m, 5); u = { m->addr, m->size }; MUST(!xg_map_munmap(k, &u), "munmap"); done(o);	// a second address in the same process
 		MUST(bufs == 1, "%s: the second address was not seen", w); second(); MUST(bufs == 1, "%s", w); leave(c); second(); clean(w);
-		o = buffer(pages, loose); m = mapit(k, o, cache); c = handon(m, 6); nova = true; exits(k, { o }); MUST(bufs == 1, "%s: not known is not nobody", w); second(); nova = false; second(); MUST(bufs == 1, "%s", w); leave(c); second(); clean(w);
+		o = buffer(pages, loose); m = mapit(k, o, cache, rw); c = handon(m, 6); nova = true; exits(k, { o }); MUST(bufs == 1, "%s: not known is not nobody", w); second(); nova = false; second(); MUST(bufs == 1, "%s", w); leave(c); second(); clean(w);
 	}
 	{ void *a = (void *)5, *b = (void *)6; auto *o = buffer(16, false); o->refs++; o->pins++; auto *m = mapit(a, o); mapit(b, o); auto c = handon(m, 7);	// two processes share the buffer the right way, one hands it on
 		exits(a, { o }); MUST(xg_vm_left_n == 1, "shared: kept"); exits(b, { o }); MUST(bufs == 1 && xg_vm_left_n == 1, "shared: only the handed one waits"); leave(c); second(); clean("shared"); }
@@ -157,5 +162,5 @@ int main() {
 			exits(k, os); while (cs.size() > 5) { leave(cs.front()); cs.erase(cs.begin()); } }
 		for (auto c : cs) leave(c); });
 	for (auto &x : t) x.join(); stop = true; w.join(); second(); second(); clean("many"); MUST(xg_vm_left_made > 400, "only %llu copies", xg_vm_left_made);
-	printf("ok: the last user keeps the memory: 16 kinds of buffer, exit and munmap, copies of copies, %llu kept and given back\n", xg_vm_left_made); return 0;
+	printf("ok: the last user keeps the memory: 32 kinds of buffer, exit and munmap, copies of copies, %llu kept and given back\n", xg_vm_left_made); return 0;
 }

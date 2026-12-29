@@ -27,5 +27,7 @@ mut "a copy still in use is given back by the worker" real_map.c 's/if \(xg_vm_x
 mut "the look stays mapped" real_xnu.cpp 's/\tif \(xm->look\)\n\t\txm->look->release\(\);\n//'
 mut "the pin is lost" real_map.c 's/\ti915_gem_object_unpin_pages\(m->obj\);\n//'
 mut "the counters drift" real_map.c 's/\t\t\txg_vm_left_bytes -= m->size;\n//'
-mut "the test of the count believes anything" real_xnu.cpp 's/both == alone \+ 1 && after == alone/true/'
+mut "a mapping of its own (kIOMapUnique), as in the first try on the G15" real_xnu.cpp 's/kIOMapAnywhere \| kIOMapReadOnly/kIOMapAnywhere | kIOMapUnique | kIOMapReadOnly/'
+mut "the same, and the test of the count believes anything" real_xnu.cpp 's/kIOMapAnywhere \| kIOMapReadOnly/kIOMapAnywhere | kIOMapUnique | kIOMapReadOnly/; s/\*after > 0 && \*with == \*after \+ 1/true/'
+mut "the look comes before the writable one" real_xnu.cpp 's/other \? xg_vm_look\(md, len, XG_VM_CACHE_WB\) : nullptr;/nullptr;/' 
 wait; sort "$T/n" | /usr/bin/grep -v '^caught' && exit 1; n=$(/usr/bin/grep -c '^caught' "$T/n"); [ "$n" = $k ] || { echo "only $n of $k ran"; exit 1; }; echo "ok: $n mistakes put in on purpose, all caught"
