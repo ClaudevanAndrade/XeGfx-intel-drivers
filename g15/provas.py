@@ -111,7 +111,9 @@ def video(d):
         roda([b + '/xevtmovtest', f'{d}/{f}.mov', 'ref', f'{d}/{f}.md5']); passo(n, [b + '/xevtmovtest', f'{d}/{f}.mov', f'{d}/{f}.md5'], r'hardware yes[\s\S]*\b0 different, 0 errors', **P)
     for n, k in (('gravar H.264', 'h264'), ('gravar HEVC', 'hevc')):
         passo(n, [b + '/xevtenctest', k, d + '/a.nv12', '1280', '720', f'{d}/e.{k}', '4000', '40'], r'org\.xegfx[\s\S]*40 in, 40 out', **P); passo(n + ', qualidade', [b + '/encpsnr', k, f'{d}/e.{k}', d + '/a.nv12', '1280', '720'], r'\b0 bad')
-    passo('baixa latencia', ['out/enc-baixa-latencia'], r'H\.264 baixa latencia, exige hardware +erro +0 +codificador org\.xegfx\S+ +quadros 10')
+    # a chave so nesta prova: no xe-live de fabrica ela vem desligada, e ai quem recusa e o macOS (-12902)
+    passo('baixa latencia', ['out/enc-baixa-latencia'], r'H\.264 baixa latencia, exige hardware +erro +0 +codificador org\.xegfx\S+ +quadros 10', XEVT_LOWLAT='1')
+    passo('baixa latencia desligada', ['out/enc-baixa-latencia'], r'H\.264 baixa latencia, exige hardware +erro +-12902', XEVT_LOWLAT='0')
     ruins = [n for n, c in r if not c]; return not ruins, f'{len(r) - len(ruins)} de {len(r)}' + (': falhou ' + ', '.join(ruins) if ruins else '')
 RELATOS = ('/Library/Logs/DiagnosticReports', os.path.expanduser('~/Library/Logs/DiagnosticReports'))
 def caidos(desde):
