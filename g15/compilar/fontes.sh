@@ -55,4 +55,6 @@ git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-light-barriers.patch
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-large-batches.patch"
 # fragmento com mais de 16 entradas e point_coord ou primitive_id derrubava o app ao criar o pipeline; point_coord ficava ligado para os pontos seguintes (oficiais 0672281a5 e 711d016b5)
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-fixes-20261226.patch"
+# metade de 16 bits igual para todos os pixels gravada no registrador inteiro, para a copia sumir (video do WindowServer -18 %); XEGFX_FULL_SCALAR_HF=0 desliga
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-full-scalar-halves.patch"
 echo FIM

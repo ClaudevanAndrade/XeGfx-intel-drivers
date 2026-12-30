@@ -25,6 +25,13 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   Both are checked in the simulated laptops, with that one added (`tools/tests/test_xifb_sim.sh`): the old code fails on it, and on two of the others. Nothing changes on display 12, the G15's.
 - **When the built-in screen does not come back, the log says what the port and the panel were showing** ([#46](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/46)). Not a fix. If the link does not train after the panel was off, the driver writes the panel's link settings and status,
   and every register of the port, its PLL and its PHY that differs from when the picture was on: `log show --last 10m --predicate 'sender == "XeGfxIntelFB"' | grep why`. Not in 0.3.2-beta.2.
+- **Copying a picture to the screen and converting video colours take less of the GPU.** Not in 0.3.2-beta.2. Measured on the G15's UHD, in programs of ours (`g15/medir/copia-pixel.m`, and WindowServer's own video shader outside WindowServer), not yet on a whole desktop.
+  - macOS reads the picture it copies by pixel position. The driver did that with four reads and a blend, about four times the cost of one read; a drawing now uses the GPU's own filter: about 1.1 ns a pixel became 0.4 to 0.55.
+    A copy at the picture's own size is the picture bit for bit, now in half float too, where the old way was up to an eighth of a step of 255 away. A moved or scaled copy may differ by one step. Compute shaders keep the exact blend, because macOS's text recognition reads worse without it.
+    `NVMTL_PIXEL_EXACT=1` brings the old way back.
+  - Mesa left a copy in the shader for each 16-bit number that is the same for every pixel. Without those copies the video colour shader has 149 instructions instead of 200, and 0.68 ns a pixel became 0.56. The picture is the same in the 27 combinations tried, and so are
+    26 million results checked against the CPU (`g15/medir/meia-uniforme.m`). `XEGFX_FULL_SCALAR_HF=0` turns it off.
+  The first login after the update is slower once, while the shaders are built again.
 - **Display 13: the black screen after a real S3 sleep, where the firmware runs the panel from the CMTG** ([#39](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/39)). The firmware of an XPS 13 9320 (`a7a0`) has transcoder A
   follow a separate timing generator, the CMTG. S3 stops it, and the driver wrote the "follow it" bit back: the link trained, but no frame was ever sent. The readings of issue 39 show the generator on before the sleep and off after it.
   When the panel comes back and the generator is off, the transcoder now runs on its own timing. Nothing changes while the generator runs, or on a laptop whose firmware does not use it.
