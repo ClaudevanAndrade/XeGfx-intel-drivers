@@ -561,9 +561,9 @@
 "confirmed on three laptops, the latest report with 0.3.0" = "三台笔记本确认，最新报告基于 0.3.0";
 "for display 12 only" = "仅适用于 display 12";
 "for display 13 only" = "仅适用于 display 13";
-"five working reports, the latest with 0.3.1" = "五份成功报告，最近一份基于 0.3.1";
+"six working reports, the latest with 0.3.1" = "六份成功报告，最近一份基于 0.3.1";
 "in daily use" = "日常使用";
-"in daily use on a Dell G15 5530" = "在 Dell G15 5530 上日常使用";
+"in daily use on a Dell G15 5530, and a working report from another laptop" = "在 Dell G15 5530 上日常使用，另有一台笔记本的成功报告";
 "in use now" = "当前生效";
 "nvrmacpibl=1 stops some laptops from starting: try it from a USB stick first. Needs the kexts of the Mux Switch tab." = "nvrmacpibl=1 会让部分笔记本无法启动：请先用 U 盘试。需要「Mux Switch」标签页的 kext。";
 "four working reports, the latest with 0.3.1" = "四份成功报告，最近一份基于 0.3.1";
