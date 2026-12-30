@@ -3,7 +3,7 @@
 #import <Metal/Metal.h>
 #include <dlfcn.h>
 int main(void) { @autoreleasepool { if (getenv("PLUGIN") && !dlopen(getenv("PLUGIN"), RTLD_NOW | RTLD_GLOBAL)) { puts(dlerror()); return 1; }
-  id<MTLDevice> d = nil; for (id<MTLDevice> x in MTLCopyAllDevices()) if (x.lowPower) d = x; if (!d) return 1; NSError *e = nil;
+  id<MTLDevice> d = nil; for (id<MTLDevice> x in MTLCopyAllDevices()) if (x.lowPower || MTLCopyAllDevices().count == 1) d = x; if (!d) { puts("sem GPU Intel"); return 1; } NSError *e = nil;
   id<MTLLibrary> l = [d newLibraryWithURL:[NSURL fileURLWithPath:@"/System/Library/Extensions/AppleMetalOpenGLRenderer.bundle/Contents/Resources/default.metallib"] error:&e];
   id<MTLCommandQueue> q = [d newCommandQueue]; uint32_t keys[2] = { 0x24a, 0x25c };
   for (int k = 0; k < 2; k++) { MTLFunctionConstantValues *fc = [MTLFunctionConstantValues new]; [fc setConstantValue:&keys[k] type:MTLDataTypeUInt atIndex:1];
