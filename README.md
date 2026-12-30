@@ -164,7 +164,7 @@ which we have not tested with XeGfx.
 
 | GPU | Status |
 |---|---|
-| Raptor Lake-HX `a78b` | works on two machines (Dell G15 5530, in daily use, macOS 26; Jiguang X 2024 with an i7-14650HX, 2560x1600, macOS 26, [issue 56](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/56)) |
+| Raptor Lake-HX `a78b` | works on two machines (Dell G15 5530, in daily use, macOS 26; Jiguang X 2024 with an i7-14650HX, 2560x1600, macOS 26, [issue 56](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/56), and 15.8.4, [issue 57](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/57)) |
 | Meteor Lake, Arrow Lake | not tested here; [WTLIntelGfx reports](docs/README-WTLIntelGfx.md) working desktops |
 | Alder Lake-U `46a8` | works on three machines (ASUS Vivobook 15, [issue 1](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/1); Dell Latitude 7430, [issue 9](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/9); Acer Aspire 3 A315-59, [issue 33](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/33); macOS 26) |
 | Raptor Lake-P `a7a0` | works on three machines (Dell XPS 13 9320, [issue 15](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/15); Infinix ZeroBook 13, [issue 16](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/16); a B760 desktop board with an i7-1370P and a 4K display over DisplayPort, [issue 34](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/34); macOS 26); do not let it sleep in S3 yet: the picture does not come back |
