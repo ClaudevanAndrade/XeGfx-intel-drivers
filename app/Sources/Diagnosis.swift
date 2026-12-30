@@ -14,7 +14,7 @@ private let gpuKnown: [String: (Level, Loc)] = [
     "a78b": (.recommended, Loc("testada todos os dias num Dell G15 5530", "in daily use on a Dell G15 5530")),
     "46a8": (.recommended, Loc("confirmada em três notebooks, o último relato na 0.3.0", "confirmed on three laptops, the latest report with 0.3.0")),
     "9a49": (.reported, Loc("quatro relatos de uso, os últimos na 0.3.1", "four working reports, the latest with 0.3.1")),
-    "46a6": (.reported, Loc("quatro relatos de uso, o último na 0.3.0", "four working reports, the latest with 0.3.0")),
+    "46a6": (.reported, Loc("cinco relatos de uso, o último na 0.3.1", "five working reports, the latest with 0.3.1")),
     "a7a0": (.reported, Loc("três relatos de uso, o último na 0.3.0", "three working reports, the latest with 0.3.0")),
     "a7a1": (.reported, Loc("um relato de uso, na 0.3.1", "one working report, with 0.3.1")),
     "46a3": (.reported, Loc("um relato de uso, numa 0.2.2-beta.1 modificada", "one working report, with a modified 0.2.2-beta.1"))]
@@ -79,7 +79,7 @@ func diagnose() -> Diagnosis {
     // the computer
     add("gpu", Loc("GPU compatível", "Supported GPU"), video.level == .unsupported ? .failure : video.level == .caution || video.level == .experimental ? .warning : .ok, video.reason)
     let major = macMajor(m)
-    add("macos", "macOS", major == 26 ? .ok : major == 15 ? .warning : .failure, "\(m.macOS) (\(m.build))" + (major == 26 ? "" : major == 15 ? Loc(": só dois relatos", ": two reports only") : Loc(": nunca testado", ": never tested")))
+    add("macos", "macOS", major == 26 ? .ok : major == 15 ? .warning : .failure, "\(m.macOS) (\(m.build))" + (major == 26 ? "" : major == 15 ? Loc(": poucos relatos", ": few reports") : Loc(": nunca testado", ": never tested")))
     add("opencore", "OpenCore", m.openCore == nil ? .warning : .ok, m.openCore.map { Loc($0) } ?? Loc("versão não informada (ExposeSensitiveData)", "version not exposed (ExposeSensitiveData)"))
     var csr: UInt32 = 0; _ = csr_get_active_config(&csr)
     add("sip", "SIP", csr & 1 == 1 ? .ok : .failure, Loc(String(format: "0x%x: ", csr)) + (csr & 1 == 1 ? Loc("permite kexts de terceiros", "third party kexts allowed") : Loc("não permite kexts de terceiros", "third party kexts not allowed")))

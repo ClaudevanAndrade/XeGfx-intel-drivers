@@ -15,7 +15,7 @@
 "3. What will change" = "3. 会改动什么";
 "4. Prepare the test EFI again, so that the app takes amfi_get_out_of_my_way out, and start from it" = "4. 再次准备测试 EFI，让应用从中移除 amfi_get_out_of_my_way，并从它启动";
 ": never tested" = "：从未测试过";
-": two reports only" = "：仅有两份报告";
+": few reports" = "：报告较少";
 "Add" = "添加";
 "Add " = "添加 ";
 "All confirmed on this Mac: the app takes amfi_get_out_of_my_way out of this EFI." = "已在本机全部确认：应用会从这块 EFI 移除 amfi_get_out_of_my_way。";
@@ -561,7 +561,7 @@
 "confirmed on three laptops, the latest report with 0.3.0" = "三台笔记本确认，最新报告基于 0.3.0";
 "for display 12 only" = "仅适用于 display 12";
 "for display 13 only" = "仅适用于 display 13";
-"four working reports, the latest with 0.3.0" = "四份成功报告，最新基于 0.3.0";
+"five working reports, the latest with 0.3.1" = "五份成功报告，最近一份基于 0.3.1";
 "in daily use" = "日常使用";
 "in daily use on a Dell G15 5530" = "在 Dell G15 5530 上日常使用";
 "in use now" = "当前生效";
