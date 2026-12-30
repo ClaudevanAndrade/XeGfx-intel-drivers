@@ -5,8 +5,8 @@ laptops. Linux's i915 driver runs inside the macOS kernel, and Metal goes throug
 It replaces WhateverXe and Apple's `AppleIntelTGLGraphics`. Kernel extensions, Metal plugin, shader translator and the video
 decoders and encoders are all in this repository.
 
-It is developed on a Dell G15 5530 (Raptor Lake-HX, `8086:a78b`) and also works on an Alder Lake laptop (`8086:46a8`).
-Other GPUs may have problems nobody has found yet: see [which GPUs](#which-gpus). The driver itself is generic. Everything specific to that laptop is
+It is developed on a Dell G15 5530 (Raptor Lake-HX, `8086:a78b`), and users run it on other laptops and desktops from Tiger Lake to Raptor Lake: see [which GPUs](#which-gpus).
+A GPU that is not in that list may have problems nobody has found yet. The driver itself is generic. Everything specific to that laptop is
 in [`g15/`](g15/). It continues [gupaixao/xegfx-g15-5530](https://github.com/gupaixao/xegfx-g15-5530), which is built on
 [watchthelight-labs/WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx).
 
@@ -15,14 +15,14 @@ in [`g15/`](g15/). It continues [gupaixao/xegfx-g15-5530](https://github.com/gup
 - Changes: [CHANGELOG.md](CHANGELOG.md). Downloads: the [releases page](https://github.com/rodgod-rr/XeGfx-intel-drivers/releases)
 - Known problems: [KNOWN-ISSUES.md](KNOWN-ISSUES.md)
 - Installing with the app, XeGfx Setup (also diagnosis, updates, test EFI, rescue stick, monitor): [docs/APP.md](docs/APP.md)
-- Installing by hand, and every boot argument: [docs/INSTALL.md](docs/INSTALL.md) ([简体中文](docs/INSTALL.zh-CN.md), up to 0.3.0)
+- Installing by hand, and the boot arguments: [docs/INSTALL.md](docs/INSTALL.md) ([简体中文](docs/INSTALL.zh-CN.md))
 - How it works: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)
 - Contributing and test reports: [CONTRIBUTING.md](CONTRIBUTING.md)
 
 | | |
 |---|---|
-| macOS | 26 Tahoe, x86_64 (built on 26.7.3, 25G342; tested on 26.7.3 and 26.7.5, 25G450; users also report 26.7.4, 25G429) |
-| GPUs | Intel Xe (gfx 12) iGPUs from Tiger Lake on; working on Raptor Lake-HX `a78b` and Alder Lake-U `46a8` |
+| macOS | 26 Tahoe, x86_64 (built on 26.7.3, 25G342; tested on 26.7.3 and 26.7.5, 25G450; users also report 26.7.4, and Sequoia 15.8.3 and 15.8.4) |
+| GPUs | Intel Xe (gfx 12) iGPUs from Tiger Lake on; reported working on Tiger, Alder and Raptor Lake: [the list](#which-gpus) |
 | Metal | through ANV (Mesa's Vulkan driver), with NullMoth's Metal plugin and translator |
 | Video | H.264, HEVC (Main, Main 10), VP9 and AV1 (Main, 8 and 10 bit) decoding on the Intel video engine, through VideoToolbox. H.264 and HEVC (8 and 10 bit) encoding on the same engine. AV1 film grain is not added: this GPU generation's video engine has no film grain synthesis. In Safari it needs XeGfxWebKit |
 | Display | built-in panel with every refresh rate, vblank and brightness; colour profile and Night Shift on the display engine; optional HiDPI modes; screen power saving (PSR1, DC5/DC6) |
@@ -44,7 +44,7 @@ WindowServer ─► XeGfxAccel (composited frames, zero-copy scan-out) ─► Xe
 | Display policy shim | `/Library/Extensions/XeGfxAGDC.kext` | `kexts/XeGfxAGDC` (from NullMoth) |
 | Metal plugin | `/Library/GPUBundles/NVMTLDriverXe.bundle` | `plugin/` (from NullMoth 3.4.1) |
 | Shader translator | `/Library/GPUBundles/nvmtl-xe/libnvmtl_translate.dylib` | `translator/` (LGPL-3.0, based on metal2vulkan) |
-| Vulkan driver (ANV) and libdrm | `/Library/GPUBundles/nvmtl-xe/` | `userland/` (patches on Mesa and libdrm) |
+| Vulkan driver (ANV) and libdrm | `/Library/GPUBundles/nvmtl-xe/` | `package/patches/` and `userland/` (patches on Mesa and libdrm) |
 | VideoToolbox decoders and encoders | `/Library/GPUBundles/nvmtl-xe/libnmxvt.dylib` | `video/` |
 | GuC and HuC firmware | inside `XeGfx.kext` | Intel, unmodified (linux-firmware `i915/`) |
 | Safari's GPU process (video in Safari) | `XeGfxWebKit.kext`, loaded by OpenCore after Lilu | `kexts/XeGfxWebKit` |
@@ -58,7 +58,7 @@ The easiest way is **XeGfx Setup**, the app on the [releases page](https://githu
 Mac, prepares the test EFI, installs and updates the driver, and makes a rescue stick. The full guide is [docs/APP.md](docs/APP.md).
 
 The kexts match only a fake device ID (`ffff`), so on a normal boot none of them takes the GPU. A second OpenCore EFI, on a USB stick,
-gives the iGPU that ID and adds `-xegfxteste xegfxboot=1`. If you boot without the stick, your Mac starts as before.
+gives the iGPU that ID and adds `xegfxboot=1`. If you boot without the stick, your Mac starts as before.
 
 **First installation**
 
@@ -185,7 +185,7 @@ The problems we know about are listed in [KNOWN-ISSUES.md](KNOWN-ISSUES.md). Rea
 
 [g15/compilar](g15/compilar) has the order. Briefly: `g15/compilar/fontes.sh` fetches the sources at the pinned
 revisions, `build/build_xegfx.sh` and the other `build/build_*.sh` build the kexts, plugin and translator,
-`g15/compilar/mesa.sh` builds Mesa and libdrm with the patches in `userland/`, and `tools/release.sh <version>` makes
+`g15/compilar/mesa.sh` builds Mesa and libdrm with the patches in `package/patches/`, and `tools/release.sh <version>` makes
 the zip from a tested package. More in [CONTRIBUTING](CONTRIBUTING.md).
 
 ## Credits

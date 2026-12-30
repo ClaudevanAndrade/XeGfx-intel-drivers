@@ -12,11 +12,11 @@ body:
     validations: {required: true}
   - type: input
     id: macos
-    attributes: {label: macOS version and build, placeholder: "26.7.3 (25G342)"}
+    attributes: {label: macOS version and build, placeholder: "26.7.5 (25G450)"}
     validations: {required: true}
   - type: input
     id: version
-    attributes: {label: Commit or package version, placeholder: "7bd05de"}
+    attributes: {label: XeGfx version, placeholder: "0.3.2"}
     validations: {required: true}
   - type: dropdown
     id: result
@@ -30,4 +30,4 @@ body:
     validations: {required: true}
   - type: textarea
     id: report
-    attributes: {label: "Output of tools/report.sh", description: "Read it before posting. Remove anything personal.", render: text}
+    attributes: {label: "Report: Send report… in the app, or tools/report.sh", description: "Read it before posting. Remove anything personal.", render: text}

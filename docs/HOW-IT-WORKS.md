@@ -2,6 +2,8 @@
 
 This is the long version of the README, for anyone who wants to change the code or check that it does what it claims.
 
+Most of it was written for the upstream project, WTLIntelGfx, while the driver came up for the first time. "NvGfx" is the repository where the Metal and display parts lived then; here they are in `plugin/`, `translator/`, `userland/` and `kexts/`.
+
 ## The layers
 
 ```
@@ -37,13 +39,17 @@ Rules the shim keeps:
 
 ## Load and start
 
-1. The kext is in the auxiliary kernel collection but nothing loads it at boot. Its personality matches IOResources only once the `XeGfxArm` resource exists.
+With the boot argument `xegfxboot=1`, which every installation uses, IOKit matches `XeGfxBoot` on the iGPU like any GPU driver. A kernel thread runs stages 1 to 7 and then arms the accelerator. Each start is counted in NVRAM (`xegfx-boot-starts`) before the hardware is touched, and cleared once the desktop is confirmed, so a start that hangs turns the driver off at the next one. `-xegfxoff` always keeps it off.
+
+Without it, the stages run by hand:
+
+1. The kext is in the auxiliary kernel collection but nothing loads it. Its personality matches IOResources only once the `XeGfxArm` resource exists.
 2. `kmutil load -b org.watchthelight.XeGfx` runs `_start`, which allocates two locks and a watchdog thread call, registers the `debug.xegfx_*` sysctls with the kernel and publishes `XeGfxArm`. IOKit then attaches `XeGfxResident` to IOResources. Nothing touches hardware.
 3. `sysctl debug.xegfx_stage=N` runs the stages up to N that have not run yet, in order, in the calling thread. Each stage arms the watchdog for `debug.xegfx_wdog` seconds and records its result (1 pass, negative failure) in `debug.xegfx_results`.
 
 Stage 2 never maps BAR2 or touches stolen memory directly. On Meteor Lake class parts, CPU access to stolen memory through a BAR can hang the machine (i915's `Wa_22018444074`). It reads registers through an uncached BAR0 mapping only, and reads the GGTT entry that maps the firmware's framebuffer (GGTT sits at BAR0 + 8 MiB on Gen12 and later).
 
-Stage 4 runs every SYSINIT in the kext, the way FreeBSD's module loader does: drm, TTM, dma-buf, then i915, which finds the GPU through newbus and probes it. i915's display code is off (`compat.linuxkpi.i915_disable_display=1` by default), because the firmware already lit the panel and macOS's own framebuffer driver uses it. Afterwards the stage reads the GGTT entry behind the panel's surface again and samples pipe A's frame counter. If i915 rewrote the entry or the pipe stopped, the stage fails with "display lost". Without the check this would go unnoticed: WindowServer looks fine while the screen is black.
+Stage 4 runs every SYSINIT in the kext, the way FreeBSD's module loader does: drm, TTM, dma-buf, then i915, which finds the GPU through newbus and probes it. i915's display code is off (`compat.linuxkpi.i915_disable_display=1` by default), because the firmware already lit the panel and a separate kext, `XeGfxIntelFB`, drives it. Afterwards the stage reads the GGTT entry behind the panel's surface again and samples pipe A's frame counter. If i915 rewrote the entry or the pipe stopped, the stage fails with "display lost". Without the check this would go unnoticed: WindowServer looks fine while the screen is black.
 
 i915's probe returns success even when the GuC firmware failed to load: it marks the GT wedged and carries on. So stage 4 then asks i915 directly (`xg_i915_state`) and fails with -5 when a GT is wedged and -62 when the GuC is not running or submission does not go through it. The answers land in the `XeGfxGt` dictionary: firmware status codes for GuC, HuC and GSC (10 is running), the GuC version, the engine count and the render node minor.
 
@@ -97,7 +103,6 @@ sysctl -b debug.xegfx_log
 
 ## What is not done
 
-- The DRM render node exists in the code but has not been exercised; ANV needs a small userspace transport shim (sync_file emulation, mapping by ioctl, PCI identity) before it can talk to it.
-- The Metal side (an accelerator and the plugin's Intel path) lives in NvGfx and has not run on Intel yet.
-- Display ownership (a flip-only framebuffer that adopts the firmware's mode) is a separate kext in NvGfx (NMIntelFB) and is untested.
-- The xe driver (Lunar Lake, Battlemage, Panther Lake) is not built yet; it comes after i915 works.
+- The xe driver (Lunar Lake, Battlemage, Panther Lake) is not built. Only i915 is.
+- Hibernation was not tried, and S3 sleep is still being tested.
+- What is open or untested in the current release is in [KNOWN-ISSUES](../KNOWN-ISSUES.md).
