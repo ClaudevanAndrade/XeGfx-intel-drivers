@@ -222,7 +222,8 @@ class IOService : public IORegistryEntry {
 public:
     IOService *provider = nullptr;
     IOService *getProvider() const { return provider; }
-    OSIterator *getClientIterator() const { return new OSIterator; }
+    std::vector<OSObject *> clients;
+    OSIterator *getClientIterator() const { auto *i = new OSIterator; i->v = clients; return i; }
     virtual IOReturn callPlatformFunction(const OSSymbol *, bool, void *, void *, void *, void *) { return kIOReturnUnsupported; }
     virtual void systemWillShutdown(IOOptionBits) {}
 };

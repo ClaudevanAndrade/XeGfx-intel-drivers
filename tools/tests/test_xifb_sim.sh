@@ -72,6 +72,7 @@ plant() {                                                              # plant <
 slot; plant cmtg-left-on 's/if \(const uint32_t c2 = xifbCmtgLeave\(io\)\)/if (const uint32_t c2 = 0)/' xps9320 s3 $ALL &                         # issue 39
 slot; plant coding-read-back 's/b = 1; xifbDpcd\(0x108/b = fPnlDpcd[3]; xifbDpcd(0x108/' legion46a6 panel &                                    # 46
 slot; plant level-asleep 's/blLevel\(fBlDark \? fBlSaved\[2\] : fPanelOff \? fPnl\.blduty : blNow\(\)\)/blLevel(blNow())/' xps9320 light $P=0x8000 &   # 41
+slot; plant level-raised 's/if \(fBlPeriod && !fMux\.moved\) blKeep\(\);//' g15 end &                                                                       # 41
 slot; plant tiles-on-13 's/return isDisplay12\(\) && !isMtl\(\);/return true;/' xps9320 start &
 slot; plant dark-wake 's/if \(!d\.owed\) for/for/' xps9320 sleep $ALL &                                                                         # 17
 slot; plant nothing-given-back 's/gRestore = 47/gRestore = 0/' xps9320 s3 $ALL &                                                         # 15

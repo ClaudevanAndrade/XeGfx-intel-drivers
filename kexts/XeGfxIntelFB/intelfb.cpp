@@ -191,6 +191,7 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
 #include "xifb_wm.h"
 #include "xifb_why.h"
 #include "xifb_auxbl.h"
+#include "xifb_blkeep.h"
 #include "xifb_mux.h"
 #include "xifb_mux_acpi.h"
 #include "dmc/xifb_dmc_adls.h"   // adls_dmc_ver2_01.bin, which i915 uses for Alder and Raptor Lake-S
@@ -1859,8 +1860,38 @@ public:
         if (ord < 2 && fPwrState == 2) fDownNow++;
         return powerBody(ord, dev);
     }
+    // the level the slider asks for, from the display macOS attached to this framebuffer; 0: not known
+    unsigned blAsked() const {
+        unsigned n = 0;
+        OSIterator *i = getClientIterator(); if (!i) return 0;
+        while (OSObject *c = i->getNextObject()) {
+            IOService *connect = OSDynamicCast(IOService, c); OSIterator *j = connect ? connect->getClientIterator() : nullptr; if (!j) continue;
+            while (OSObject *o = j->getNextObject()) {
+                IOService *d = o->metaCast("AppleBacklightDisplay") ? OSDynamicCast(IOService, o) : nullptr; if (!d) continue;
+                OSObject *p = d->copyProperty("IODisplayParameters"); if (!p) continue;
+                OSDictionary *all = OSDynamicCast(OSDictionary, p), *one = all ? OSDynamicCast(OSDictionary, all->getObject("linear-brightness-probe")) : nullptr;
+                if (OSNumber *v = one ? OSDynamicCast(OSNumber, one->getObject("value")) : nullptr) n = v->unsigned32BitValue();
+                p->release();
+            }
+            j->release();
+        }
+        i->release(); return n;
+    }
+    void blKeep() {                                                         // xifb_blkeep.h (issue 41)
+        IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return;
+        OSObject *v = o->copyProperty(XIFB_BL_KEPT); OSData *d = OSDynamicCast(OSData, v);
+        const unsigned kept = d && d->getLength() == 2 ? xifbLe((const uint8_t *)d->getBytesNoCopy(), 2) : 0, asked = blAsked(), k = xifbBlKeep(kept, asked, XIFB_BL_MAX);
+        if (v) v->release();
+        const uint8_t b[2] = { (uint8_t)k, (uint8_t)(k >> 8) };
+        if (OSData *n = k ? OSData::withBytes(b, 2) : nullptr) {
+            const bool ok = o->setProperty(XIFB_BL_KEPT, n); n->release();
+            XIFBLOG("backlight: the level kept for the next start was %u, the slider asks for %u%s", kept, asked, ok ? "" : " (NVRAM refused it)");
+        }
+        o->release();
+    }
     // the next start is the firmware's: it draws on the integrated GPU
     void systemWillShutdown(IOOptionBits spec) override {
+        if (fBlPeriod && !fMux.moved) blKeep();                             // on the NVIDIA GPU the slider is the other display's
         if (fMux.moved) { XIFBLOG("mux: back to the integrated GPU before the shutdown"); fMuxAcpi.order(XIFB_MUX_IGPU); }
         IONDRVFramebuffer::systemWillShutdown(spec);
     }

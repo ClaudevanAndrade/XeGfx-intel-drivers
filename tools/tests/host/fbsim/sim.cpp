@@ -180,6 +180,26 @@ static void light() {
     step("brightness, awake again"); to(2); picture(); fb->getAttribute(XIFB_ATTR_BKSV, &v); if (v + 8 < 40000 || v > 40000) fault(str("after waking the level is %lu, it was 40000", (unsigned long)v));
 }
 
+// the display macOS attaches: what the slider asks for, and the level kept in NVRAM as Apple's kext left it (issue 41)
+struct SimDisplay : IOService { const char *cls() const override { return "AppleBacklightDisplay"; } };
+static int keptAfter(int kept, int asked) {                              // -1: no such entry
+    static IOService connect; static SimDisplay d; auto &o = *IORegistryEntry::options();
+    connect.clients = { &d }; fb->clients = { &connect };
+    auto *v = OSNumber::withNumber((unsigned)asked, 32); auto *one = new OSDictionary, *all = new OSDictionary;
+    one->setObject("value", v); if (asked >= 0) all->setObject("linear-brightness-probe", one); d.props.setObject("IODisplayParameters", all); v->release(); one->release(); all->release();
+    if (auto i = o.props.m.find("backlight-level"); i != o.props.m.end()) { i->second->release(); o.props.m.erase(i); }
+    const uint8_t b[2] = { (uint8_t)kept, (uint8_t)(kept >> 8) }; if (kept >= 0) o.setProperty("backlight-level", (void *)b, 2);
+    fb->systemWillShutdown(0xe0000250);
+    auto *k = OSDynamicCast(OSData, o.getProperty("backlight-level")); fb->clients.clear();
+    return k ? k->v.size() == 2 ? k->v[0] | k->v[1] << 8 : -2 : -1;
+}
+static void keeps() {
+    step("the level kept for the next start");
+    struct { int kept, asked, want; } T[] = { { 9463, 6141, 6141 }, { 14572, 9457, 9457 }, { 4958, 4958, 4958 }, { 3000, 4958, 3000 }, { 9463, 0, 9463 }, { 9463, -1, 9463 },
+                                              { 9463, 70000, 9463 }, { -1, 6141, -1 }, { 2, 1, 1 }, { 65535, 256, 256 } };
+    for (auto &t : T) if (const int k = keptAfter(t.kept, t.asked); k != t.want) fault(str("kept %d with the slider at %d: %d, not %d (issue 41)", t.kept, t.asked, k, t.want));
+}
+
 int main(int argc, char **argv) {
     std::string what = argc > 2 ? argv[2] : ""; for (auto &m : machines()) if (argc > 1 && !strcmp(argv[1], m.name)) M = &m;
     if (!M) { printf("sim <machine> <scenario> [-v] [boot-arg=value]\n"); return 2; }
@@ -205,7 +225,7 @@ int main(int argc, char **argv) {
     else if (what == "s3") for (int i = 1; i <= 2; i++) { sleepOnce(S3, str("S3 %d", i)); sleepOnce(DISPLAY, str("display sleep after S3 %d", i)); }
     else if (what == "end") {                                            // the session ends with a picture in tiles on the plane, then the Mac turns off: no stripes on the way (WhateverXe 282)
         step("the session ends"); flip(0x10000000, (M->w * 4 + 511) / 512 * 512, M->ver == 12); idle(20); wsaa(0); idle(200); picture();
-        step("shutdown"); fb->systemWillShutdown(0xe0000250); idle(100); picture(); to(1); to(0); idle(300);
+        keeps(); step("shutdown"); fb->systemWillShutdown(0xe0000250); idle(100); picture(); to(1); to(0); idle(300);
         if (hw().glow() > 0) fault("the backlight stays on");
     }
     else if (what != "start") { printf("no scenario %s\n", what.c_str()); return 2; }
