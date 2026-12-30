@@ -419,7 +419,7 @@
 "NVIDIA GPU sleeps when idle, GC6 (beta)" = "NVIDIA GPU 空闲时睡眠，GC6（beta）";
 "NVIDIA GPU sleeps when unused (GC6)" = "NVIDIA GPU 空闲时睡眠（GC6）";
 "NVRM and NVRMFB are kept as a copy and ours take their place. This is a beta, tested on one laptop. It takes effect after a restart. Have a USB stick that starts this Mac." = "NVRM 与 NVRMFB 会备份保留，由我们的版本替换。这是仅在一台笔记本上测试过的 beta 版。重启后生效。请备好能启动这台 Mac 的 U 盘。";
-"Needs the two NullMoth kexts that come with XeGfx (Mux Switch tab). Tested on one laptop only." = "需要 XeGfx 自带的那两个 NullMoth kext（见「Mux Switch」标签页）。仅在一台笔记本上测试过。";
+"Needs the two NullMoth kexts that come with XeGfx (Mux Switch tab). Tested on two laptops." = "需要 XeGfx 自带的那两个 NullMoth kext（见「Mux Switch」标签页）。已在两台笔记本上测试过。";
 "New pictures take their memory page by page again, as in 0.3.0. A little slower." = "新图像恢复 0.3.0 的逐页申请内存方式。稍慢一些。";
 "No EFI/OC with config.plist and OpenCore.efi here." = "这里没有包含 config.plist 和 OpenCore.efi 的 EFI/OC。";
 "No P and E kinds in the system" = "系统中不呈现 P/E 核类型";
@@ -460,7 +460,7 @@
 "Rounds colours as Linux does. For 6-bit panels that show bands in gradients." = "像 Linux 那样对颜色取整。适用于渐变会出现色带的 6-bit 面板。";
 "Screen off during sleep" = "睡眠时关闭屏幕";
 "Screen power saving" = "屏幕省电";
-"Seen working on one laptop only." = "仅在一台笔记本上确认可用。";
+"Seen working on two laptops." = "已在两台笔记本上确认可用。";
 "Showing this start's. To apply, choose the USB stick or a copy of the EFI." = "当前显示的是本次启动的参数。要应用改动，请选择 U 盘或一份 EFI 副本。";
 "Shows the P and E kinds, but macOS chooses where each task runs." = "向 macOS 报告 P 核与 E 核，但由 macOS 自行决定任务跑在哪类核心。";
 "Sleep" = "睡眠";
@@ -473,7 +473,7 @@
 "The GPU sleeps and, if the laptop allows it, powers off. It wakes by itself when an app needs it. The Mux Switch tab shows the state." = "GPU 进入睡眠，若笔记本允许还会断电。应用需要时会自动唤醒。状态显示在「Mux Switch」标签页。";
 "The Intel GPU driver does not start. To start the Mac when it is the cause." = "Intel GPU 驱动不启动。当它是无法开机的原因时可用此项。";
 "The NVIDIA GPU did not come back from GC6. Restart the Mac." = "NVIDIA GPU 未能从 GC6 恢复。请重启 Mac。";
-"The NVIDIA GPU sleeps when nothing uses it, and powers off if the laptop allows it. Beta, tested on one laptop only: try it from a USB stick first." = "无任务时 NVIDIA GPU 进入睡眠，若笔记本允许还会断电。Beta 版，仅在一台笔记本上测试过：请先用 U 盘试。";
+"The NVIDIA GPU sleeps when nothing uses it, and powers off if the laptop allows it. Beta, tested on two laptops: try it from a USB stick first." = "无任务时 NVIDIA GPU 进入睡眠，若笔记本允许还会断电。Beta 版，已在两台笔记本上测试过：请先用 U 盘试。";
 "The NVIDIA driver in use is still the earlier one: restart." = "当前在用的 NVIDIA 驱动仍是旧版：请重启。";
 "The NVIDIA driver is off in this EFI (-nvoff): without it there is no GC6." = "此 EFI 中 NVIDIA 驱动已关闭（-nvoff）：没有它就没有 GC6。";
 "The NVIDIA driver is off in this start (-nvoff)." = "本次启动中 NVIDIA 驱动已关闭（-nvoff）。";

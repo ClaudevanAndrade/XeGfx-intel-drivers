@@ -29,8 +29,8 @@ struct GC6Box: View {
                     Spacer()
                     if busy { ProgressView().controlSize(.small) } else if l.retry { Button(L("Tentar de novo…", "Try again…"), action: retry) }
                 }
-                grey(L("A placa NVIDIA dorme quando nada a usa, e desliga se o notebook permitir. Beta, testado em um notebook só: experimente antes por um pendrive.",
-                       "The NVIDIA GPU sleeps when nothing uses it, and powers off if the laptop allows it. Beta, tested on one laptop only: try it from a USB stick first."))
+                grey(L("A placa NVIDIA dorme quando nada a usa, e desliga se o notebook permitir. Beta, testado em dois notebooks: experimente antes por um pendrive.",
+                       "The NVIDIA GPU sleeps when nothing uses it, and powers off if the laptop allows it. Beta, tested on two laptops: try it from a USB stick first."))
                 ForEach(Array(needs.enumerated()), id: \.offset) { _, n in need(n) }
                 if ready && facts.status == nil && !needs.contains(.noGPU) { info(L("Só depois de ligado uma vez dá para saber se este notebook permite desligar a placa.", "Only after it was on once can the app tell if this laptop allows the GPU to power off.")) }
                 if !old.isEmpty { warn(L("Boot-args antigos, que o nvrmgc6 dispensa: ", "Older boot arguments, not needed with nvrmgc6: ") + old.joined(separator: " ") + L(". Ligar o GC6 os tira da EFI escolhida.", ". Turning GC6 on takes them out of the EFI you choose.")) }

@@ -44,7 +44,7 @@ let argList12 = "249881", argInfos: [ArgInfo] = [
     // display
     ArgInfo(id: "aux", use: .display, args: ["xeintelfbaux=1"], title: Loc("Brilho em tela OLED", "Brightness on an OLED panel"),
         what: Loc("Para painéis que recebem o brilho pelo cabo da tela, como a maioria dos OLED. Ligue se a barra de brilho não faz nada.", "For panels that take the brightness over the display cable, as most OLED ones do. Turn it on if the brightness slider does nothing."), beta: true,
-        care: Loc("Visto funcionando em um notebook só.", "Seen working on one laptop only.")),
+        care: Loc("Visto funcionando em dois notebooks.", "Seen working on two laptops.")),
     ArgInfo(id: "blmin", use: .display, args: ["xeintelfbblmin="], title: Loc("Brilho mínimo", "Lowest brightness"),
         what: Loc("O menor brilho que a barra alcança, de 0 a 64 em 255. O normal é 13, ou o que o firmware indicar.", "The lowest level the slider reaches, 0 to 64 out of 255. Normally 13, or what the firmware gives."),
         care: Loc("Com 0 a tela pode apagar no mínimo.", "With 0 the screen may go dark at the lowest step."), typed: ArgTyped(hint: Loc("0 a 64", "0 to 64"), pattern: "([0-9]|[1-5][0-9]|6[0-4])")),
@@ -89,7 +89,7 @@ let argList12 = "249881", argInfos: [ArgInfo] = [
     // NVIDIA
     ArgInfo(id: "gc6", use: .nvidia, driver: .nvidia, args: ["nvrmgc6="], title: Loc("NVIDIA dorme quando ninguém a usa (GC6)", "NVIDIA GPU sleeps when unused (GC6)"),
         what: Loc("A placa dorme e, se o notebook permitir, desliga. Acorda sozinha quando um app precisa. A aba Mux Switch mostra o estado.", "The GPU sleeps and, if the laptop allows it, powers off. It wakes by itself when an app needs it. The Mux Switch tab shows the state."), beta: true,
-        care: Loc("Precisa das duas kexts do NullMoth que vêm com o XeGfx (aba Mux Switch). Testado em um notebook só.", "Needs the two NullMoth kexts that come with XeGfx (Mux Switch tab). Tested on one laptop only."),
+        care: Loc("Precisa das duas kexts do NullMoth que vêm com o XeGfx (aba Mux Switch). Testado em dois notebooks.", "Needs the two NullMoth kexts that come with XeGfx (Mux Switch tab). Tested on two laptops."),
         picks: [ArgPick(value: "1", text: Loc("Dorme e desliga", "Sleeps and powers off")), ArgPick(value: "2", text: Loc("Só dorme, sem cortar a energia", "Only sleeps, power never cut"))]),
     ArgInfo(id: "mux", use: .nvidia, driver: .nvidia, args: muxArgs, title: Loc("Tela do notebook na NVIDIA (mux)", "Built-in display on the NVIDIA GPU (mux)"),
         what: Loc("Libera o botão da aba Mux Switch, que passa a tela para a NVIDIA e a traz de volta sem reiniciar. São quatro argumentos juntos.", "Enables the button of the Mux Switch tab, which moves the display to the NVIDIA GPU and back without a restart. Four arguments together."), beta: true,
