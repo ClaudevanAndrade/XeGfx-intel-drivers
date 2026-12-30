@@ -178,6 +178,7 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
 }
 #include "xifb_vbt.h"
 #include "xifb_wm.h"
+#include "xifb_why.h"
 #include "xifb_auxbl.h"
 #include "xifb_mux.h"
 #include "xifb_mux_acpi.h"
@@ -481,6 +482,7 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 #define XIFB_CLKREQ      0x101038                    // CLKREQ_POLICY, bit 1: MEM_UP_OVRD
 #define XIFB_DCPR2       0x46434                     // CHICKEN_DCPR_2, bits 27:24
 #define XIFB_P1_WM0      0x70240
+#define XIFB_P1_SAGV     0x70258                         // display 13 and later
 #define XIFB_PIPE_STATUS 0x70058                     // bit 31: the pipe ran out of data (sticky, written back to clear)
 #define XIFB_PCODE_CTL   0x138124
 #define XIFB_PCODE_DATA  0x138128
@@ -611,17 +613,39 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         __atomic_store_n(&fCurReady, true, __ATOMIC_RELEASE);
         return true;
     }
+    // The cursor's watermark for the time the memory stops to change speed, which display 13 and later has apart from the levels
+    // (i915 tgl_compute_sagv_wm). Six lines are enough up to about 100 Hz; on a faster screen the pipe ran out of data when the cursor
+    // moved (issue 50). Never less than the firmware gives plane 1 for the same time.
+    XifbWm curSagv() {
+        XifbWm w = { 6, 16, 32 };
+        const XifbWm c = fTimingOk && fWmLevels && fSagvUs ? xifbWmLevel(XIFB_CUR_DIM, fT[NVK5_T_HTOT], fT[NVK5_T_PCLK] / 1000, fLat[0] + fSagvUs, 255)
+                                                           : XifbWm{ 0, 0, 0 };
+        const uint32_t fw = rd(XIFB_P1_SAGV), fwLines = fw >> 31 ? (fw >> 14) & 0x1fffu : 0, lines = fwLines <= 255 && fwLines > c.lines ? fwLines : c.lines;
+        if (lines > w.lines) { w.lines = lines; w.blocks = lines * (XIFB_CUR_DIM * 4 / 512 + 1) + 1; w.need = w.blocks + (w.blocks + 9) / 10 + 1; }
+        return w;
+    }
+    // its share, before it is taken from plane 1; what is left must still hold the firmware's own watermarks for the plane
+    void curShare() {
+        if (isDisplay12() || fCurDdb || fDdbLast < fDdbStart) return;
+        const uint32_t size = fDdbLast + 1u - fDdbStart, a = rd(XIFB_P1_WM0) & 0xfffu, b = rd(XIFB_P1_SAGV) & 0xfffu, plane = a > b ? a : b, need = curSagv().need;
+        if (need > fCurBlocks && plane + (plane + 9) / 10 + 1 + need <= size) fCurBlocks = need;
+    }
     // the cursor takes the last blocks of plane 1's allocation: 32, i915's single-pipe cursor share, or what its highest
     // watermark level needs
     void curDdb() {
         if (fCurDdb) return;
+        curShare();
         wr(XIFB_P1_BUF, ((fDdbLast - fCurBlocks) << 16) | fDdbStart); wr(XIFB_P1_SURF, rd(XIFB_P1_SURF)); waitFrame(); waitFrame();
         wr(XIFB_CUR_BUF, (fDdbLast << 16) | (fDdbLast - fCurBlocks + 1u));
         // where the memory may change speed at level 0, level 0 covers that time too (i915 tgl_compute_sagv_wm)
         const XifbWm w0 = isDisplay12() && fTimingOk && fWmLevels ? xifbWmLevel(XIFB_CUR_DIM, fT[NVK5_T_HTOT], fT[NVK5_T_PCLK] / 1000,
                                                                               fLat[0] + fSagvUs, 31) : XifbWm{ 0, 0, 0 };
         wr(XIFB_CUR_WM0, w0.need && w0.need <= fCurBlocks && w0.lines > 3 ? xifbWmReg(w0) : (1u << 31) | (3u << 14) | 8u);
-        if (!isDisplay12()) wr(XIFB_CUR_SAGV, (1u << 31) | (6u << 14) | 16u);
+        if (!isDisplay12()) {
+            const XifbWm s = curSagv();
+            wr(XIFB_CUR_SAGV, s.need <= fCurBlocks ? xifbWmReg(s) : (1u << 31) | (6u << 14) | 16u);
+            XIFBLOG("hw cursor: %u blocks, watermark for the memory's change of speed %08x (plane 1: %08x)", fCurBlocks, rd(XIFB_CUR_SAGV), rd(XIFB_P1_SAGV));
+        }
         fCurDdb = true;
     }
     void curRegs(SInt32 x, SInt32 y, bool on) {
@@ -750,7 +774,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (!fWmLevels || !fCurReady || !fTimingOk || !(ctl & (1u << 31)) || oddTile(ctl) || (rd(XIFB_P1_CTL + 0x100) & (1u << 31)) ||
             !(fWmFw[0] & (1u << 31))) return;
         const uint32_t khz = fT[NVK5_T_PCLK] / 1000, ht = fT[NVK5_T_HTOT];
-        uint32_t cur = 32;
+        curShare();
+        uint32_t cur = fCurBlocks;
         for (unsigned i = 1; i < fWmLevels; i++) {
             const XifbWm p = xifbWmLevel(w, ht, khz, fLat[i], max), c = xifbWmLevel(XIFB_CUR_DIM, ht, khz, fLat[i], max);
             const uint32_t share = c.need > cur ? c.need : cur;
@@ -959,6 +984,23 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (lost) fLostCurN++;
         return lost;
     }
+    // xifb_why.h: kept with the picture on, said when the link does not come back
+    XifbWhy fWhy = {}; static XifbWhy gWhyNow;
+    struct WhyIo {
+        XeGfxIntelFramebuffer *f; uint32_t rd(uint32_t r) { return f->rd(r); } bool dpcd(uint32_t a, uint8_t *v) { return xifbDpcd(a, v, false); }
+        void line(const char *s) { XIFBLOG("panel: %s", s); }
+        int put(char *b, size_t n, const char *fmt, ...) __attribute__((format(printf, 4, 5))) {
+            va_list ap; va_start(ap, fmt); const int w = vsnprintf(b, n, fmt, ap); va_end(ap); return w < 0 ? 0 : (size_t)w < n ? w : n ? (int)n - 1 : 0;
+        }
+    };
+    // before the port leaves the training pattern: afterwards the panel's status is another one
+    void panelWhy() {
+        WhyIo io = { this }; uint8_t a[3] = {}, b[3] = {};
+        for (unsigned i = 0; i < 3; i++) xifbDpcd(0x202 + i, &a[i], false);
+        xifbWhyRead(io, gWhyNow, !isMtl()); xifbWhySay(io, fWhy, gWhyNow);
+        IOSleep(20); for (unsigned i = 0; i < 3; i++) xifbDpcd(0x202 + i, &b[i], false);
+        XIFBLOG("panel: why: lanes %02x %02x align %02x, 20 ms later %02x %02x align %02x", a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
     // with fPowerLock held
     bool panelDown() {
         if (fPanelOff) return true;
@@ -968,6 +1010,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (fPower & XIFB_PW_PSR) psrDisable();
         if (!fMux.foreign) panelRead();
         fLostSeq = fLostPhy = 0; if (awake) lostSave();              // not from what DC5/DC6 may answer
+        if (awake && !fMux.foreign && fPanelErr <= 0) { WhyIo io = { this }; xifbWhyRead(io, fWhy, !isMtl()); }   // not from a link that did not train
         XifbPanel &s = fPnl;
         s.dpclka = rd(0x164280); s.dpll = s.dpclka & 3;
         for (unsigned i = 0; i < sizeof(kPnlRegs) / sizeof(kPnlRegs[0]); i++) fPnlRegv[i] = rd(kPnlRegs[i]);
@@ -1097,6 +1140,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
             Dc13Io io = { this };
             if (const uint32_t c2 = xifbCmtgLeave(io)) XIFBLOG("panel: the timing generator the firmware used (CMTG) is off: the transcoder runs on its own timing, %08x -> %08x", c2, rd(kXifbFuncCtl2));
         }
+        recoveryOff("before the pipe runs");
         // port clock on, from the PLL the firmware chose, transcoder clock, transcoder function set up but not enabled. A power cut takes
         // the choice too and leaves PLL 0: a panel on PLL 1 stayed dark (i915 icl_ddi_combo_enable_clock(): the choice, then the gate)
         if ((rd(0x164280) & 3u) != s.dpll) wr(0x164280, (rd(0x164280) & ~3u) | s.dpll);
@@ -1113,6 +1157,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         wr(0x64000, s.ddi | (1u << 31)); IODelay(600);
         if (!waitReg(0x64000, 1u << 7, 0, 10)) XIFBLOG("panel: port buffer still idle (%08x)", rd(0x64000));
         const bool trained = linkTrain();
+        if (!trained) panelWhy();
         // normal pixels; the sink out of training (intel_dp_stop_link_train)
         wr(0x60540, (s.tp & ~(7u << 8)) | (1u << 31) | (3u << 8));
         b = 0; xifbDpcd(0x102, &b, true);
@@ -1912,6 +1957,14 @@ private:
     bool framesRun() { const uint32_t a = rd(0x70040); for (int i = 0; i < 120; i++) { if (rd(0x70040) - a >= 2) return true; IODelay(500); } return false; }
     // see XIFB_FIX_*: the firmware's values are kept the first time and come back when the scaler goes off
     uint32_t fFixOld[3] = {}; int fFixed = 0;
+    // display 13 and 14 must never try to recover by themselves when the pipe runs out of data (i915 icl_set_pipe_chicken): what
+    // was a flicker becomes a torn picture. Not only with the scaler, as it was here (issue 50: 1600x900 good, 1920x1080 torn)
+    void recoveryOff(const char *when) {
+        if (!(isDisplay13() || isMtl()) || !(gScalerFix & XIFB_FIX_RECOVERY)) return;
+        const uint32_t c = rd(XIFB_CHICKEN);
+        if (c & (1u << 30)) return;
+        wr(XIFB_CHICKEN, c | (1u << 30)); XIFBLOG("the pipe's own recovery is off %s (%08x)", when, rd(XIFB_CHICKEN));
+    }
     void scalerFix(bool scaled) {
         const int v = scaled && isDisplay13() ? gScalerFix : 0;
         if (!v && !fFixed) return;
@@ -1923,6 +1976,7 @@ private:
     }
     // back from display sleep in a smaller size: nothing sets the mode again, and the pipe may have lost the two settings
     void scalerFixWake() {
+        recoveryOff("again after waking");
         if (!fFixed) return;
         const uint32_t c = rd(XIFB_CHICKEN), a = rd(XIFB_PIPE_ARB);
         const uint32_t cw = c | (fFixed & XIFB_FIX_RECOVERY ? 1u << 30 : 0), aw = a | (fFixed & XIFB_FIX_PIPE_ARB ? 1u << 13 : 0);
@@ -2642,7 +2696,7 @@ public:
         fCurWanted = curAlloc(); curArm();
         blSetup(OSDynamicCast(IOPCIDevice, provider));
         modeSetup();
-        if (fR) { wmSetup(); hidpiSetup(); }
+        if (fR) { recoveryOff("from the start"); wmSetup(); hidpiSetup(); }
         // XeGfxAGDC announces the pipe's colour stages where this says so: displays 12 and 13, whose tables colourWrite()
         // knows (14 has another linearization table, i915 mtl_degamma_lut)
         if (fR && (isDisplay12() || (fDevice & 0xff00) == 0x4600 || (fDevice & 0xff00) == 0xa700)) setProperty("XeFBPipeColour", 7, 32);
@@ -2786,6 +2840,7 @@ OSDefineMetaClassAndStructors(XeGfxIntelFramebuffer, IONDRVFramebuffer)
 XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
 int XeGfxIntelFramebuffer::gDownWaitMs = 2000;
 int XeGfxIntelFramebuffer::gScalerFix = 7;
+XifbWhy XeGfxIntelFramebuffer::gWhyNow;
 int XeGfxIntelFramebuffer::gRestore = 15;
 bool XeGfxIntelFramebuffer::gHidpiNative = false;
 int XeGfxIntelFramebuffer::gColSets, XeGfxIntelFramebuffer::gColFlags, XeGfxIntelFramebuffer::gColUs;

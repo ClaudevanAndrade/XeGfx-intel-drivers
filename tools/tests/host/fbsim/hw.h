@@ -134,9 +134,11 @@ struct Hw {
         else if (told == 1 && pat == 0) { cr = true; eq = false; }
         else if (cr && ((told == 2 && pat == 1) || (told == 3 && pat == 4))) { if (!eq) trainings++; eq = true; }
         else if (told == 0 && pat != 3) cr = eq = false;
-        const uint8_t l = (uint8_t)((cr ? 1 : 0) | (eq ? 6 : 0));
+        if (noLock && trainedOnce && told) eq = false;
+        const uint8_t l = (uint8_t)((cr ? 1 : 0) | (eq ? 6 : noLock && cr && told > 1 ? 2 : 0)); trainedOnce = true;
         dpcd[0x202] = n > 1 ? (uint8_t)(l | l << 4) : l; dpcd[0x203] = n > 2 ? (uint8_t)(l | l << 4) : 0; dpcd[0x204] = eq ? 0x81 : 0x80;
     }
+    bool noLock = false, trainedOnce = false, noLatency = false;
     bool coding = true;                                                  // what was last written to DPCD 108, which some panels do not read back
     bool phyKept() { for (uint32_t o : { 0x162104u, 0x162108u, 0x162120u }) if (fw.count(o) && r(o) != fw[o]) return false; return true; }
     uint8_t dpcdRead(uint32_t a) { if (a >= 0x202 && a <= 0x204) train(); if (a == 0x108 && m->coding) return 0; auto i = dpcd.find(a); return i == dpcd.end() ? 0 : i->second; }
@@ -249,7 +251,7 @@ struct Hw {
         case 0xc8250: if (clr && (r(0xc7204) & 4) && r(0xc8258)) fault("the backlight's PWM stops at a level other than 0 with the backlight on"); break;
         case 0xc8258: if (v > r(0xc8254)) fault(str("a backlight duty of %u in a period of %u", v, r(0xc8254))); break;
         case 0x64010: r(o) = v & ~(v & (1u << 30 | 1u << 28 | 1u << 25)); if (v >> 31) aux(); break;
-        case 0x138124: if (v >> 31) { pcode(v); r(o) = v & 0x7fffff00u; } break;
+        case 0x138124: if (v >> 31) { pcode(v); r(o) = (v & 0x7fffff00u) | (noLatency && (v & 0xff) == 6 ? 1u : 0); } break;
         }
     }
     uint32_t lat[2] = {}, sagv = 0;
@@ -265,7 +267,7 @@ struct Hw {
             { 0x51000, 0x51008 }, { 0x60000, 0x60060 }, { 0x6007c, 0x60080 }, { 0x60400, 0x60440 }, { 0x60540, 0x60548 }, { 0x60800, 0x60870 }, { 0x60900, 0x60904 }, { 0x64000, 0x64028 }, { 0x64100, 0x64104 }, { 0x64c00, 0x64c04 },
             { 0x68170, 0x68198 }, { 0x68270, 0x68284 }, { 0x6fa88, 0x6fa8c }, { 0x70000, 0x70060 }, { 0x70080, 0x7008c }, { 0x700ac, 0x700b0 }, { 0x70140, 0x70180 }, { 0x70180, 0x701d0 }, { 0x70240, 0x70280 }, { 0x70280, 0x70284 },
             { 0x71008, 0x7100c }, { 0x72008, 0x7200c }, { 0x73008, 0x7300c }, { 0x80000, 0x90000 }, { 0xc2000, 0xc2004 }, { 0xc2020, 0xc2024 }, { 0xc6200, 0xc6208 }, { 0xc7200, 0xc7210 }, { 0xc8250, 0xc825c }, { 0xc8350, 0xc835c },
-            { 0x101000, 0x101040 }, { 0x138124, 0x138130 }, { 0x162000, 0x162900 }, { 0x164280, 0x164294 },
+            { 0x101000, 0x101040 }, { 0x138124, 0x138130 }, { 0x162000, 0x162c00 }, { 0x164280, 0x164294 },
         };
         for (auto &k : known) if (in(o, k.first, k.second)) return;
         if (odd.insert(o).second && sim().trace) printf("%10.3f ms  register %05x is in no table\n", sim().ns / 1e6, o);

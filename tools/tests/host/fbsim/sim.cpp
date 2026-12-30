@@ -58,6 +58,15 @@ static void picture(uint32_t w = 0, uint32_t h = 0, int hz = 0) {
     for (uint32_t i = lo; i <= hi; i += 512) if (!(G(slice[(i / 1024) & 3]) >> 30 & 1)) { fault(str("plane 1's buffer (%08x) is in a slice that is off", b)); break; }
     if (cur && (cb & 0xfff) <= hi && (cb >> 16 & 0xfff) >= lo) fault(str("the cursor and plane 1 share a buffer (%08x, %08x)", cb, b));
     if (cur && !(G(0x70140) >> 31)) fault("the cursor is on without its watermark");
+    if (M->ver >= 13) {                                                  // the memory stops to change speed: the cursor must last as long as the plane (issue 50)
+        const uint32_t cs = G(0x70158), ps = G(0x70258), lines = cs >> 14 & 0x1fff, blocks = cs & 0xfff, line = (uint32_t)(((G(0x60000) >> 16) + 1) * 1000000ull / (M->pclk / 1000));   // ns
+        if (cur && !(cs >> 31)) fault("the cursor is on without its watermark for the memory's change of speed");
+        if (cur && lines < (ps >> 14 & 0x1fff)) fault(str("the cursor holds %u lines while the memory changes speed, plane 1 holds %u", lines, ps >> 14 & 0x1fff));
+        if (cur && lines * line < (hw().lat[0] & 0xff) * 1000 + hw().sagv * 1000) fault(str("the cursor lasts %u ns, the memory stops for %u us", lines * line, (hw().lat[0] & 0xff) + hw().sagv));
+        if (cur && (blocks < lines * 3 - 2 || blocks + (blocks + 9) / 10 + 1 > (cb >> 16 & 0xfff) - (cb & 0xfff) + 1)) fault(str("the cursor's watermark %08x and its buffer %08x do not go together", cs, cb));
+        if (hi > lo && (ps & 0xfff) + ((ps & 0xfff) + 9) / 10 + 1 > hi - lo + 1) fault(str("plane 1's watermark %08x for %u blocks", ps, hi - lo + 1));
+        if (!(G(0x70038) >> 30 & 1)) fault("the pipe's own recovery is on, which this display must not use");
+    }
     if (!(wm >> 31) || (wm & 0xfff) > hi - lo + 1) fault(str("plane 1's watermark %08x for %u blocks", wm, hi - lo + 1));
     const uint64_t rate = (uint64_t)M->pclk * (sc ? (uint64_t)sw * sh * 1000 / (M->w * M->h) : 1000) / 1000000;
     if (2ull * cdclkKhz() * 1001 / 1000 < rate) fault(str("CDCLK of %u kHz for %llu kHz of pixels", cdclkKhz(), (unsigned long long)rate));
@@ -175,6 +184,8 @@ int main(int argc, char **argv) {
         if (a == "-v") sim().trace = true; else if (a[0] == '+') opt[a.substr(1, e - 1)] = atoi(a.c_str() + e + 1);
         else sim().args[a.substr(0, e)] = e == std::string::npos ? 1 : strtol(a.c_str() + e + 1, nullptr, 0);
     }
+    hw().noLatency = opt["nolatency"];                                   // the power controller does not give the memory's latencies
+    hw().noLock = opt["nolock"];                                         // a panel that never gets symbol lock once it was off (issue 46)
     boot(); mapped(0x10000000, 0x3000000); mapped(0x14000000, 0x3000000); step("in use"); use(); picture();
     step("a picture in X tiles"); { const bool took = flip(0x10000000, (M->w * 4 + 511) / 512 * 512, true); idle(40); if (took != (M->ver == 12)) fault(took ? "X tiles are taken on a display that cannot read them" : "X tiles are refused"); picture(); use(); picture(); }
     if (what == "modes") modes();
