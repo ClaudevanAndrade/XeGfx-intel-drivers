@@ -315,7 +315,7 @@ xg_probe(void)
 		IODeviceMemory *m = gpu->getDeviceMemoryWithRegister((UInt8)(kIOPCIConfigBaseAddress0 + bar * 8));
 		char k[16];
 		snprintf(k, sizeof(k), "bar%d-base", bar * 2);
-		xg_put(d, k, m ? m->getPhysicalAddress() : 0, 64);
+		xg_put(d, k, m ? m->getPhysicalSegment(0, NULL, kIOMemoryMapperNone) : 0, 64);
 		snprintf(k, sizeof(k), "bar%d-size", bar * 2);
 		xg_put(d, k, m ? m->getLength() : 0, 64);
 	}

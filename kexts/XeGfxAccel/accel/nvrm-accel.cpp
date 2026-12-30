@@ -947,7 +947,7 @@ public:
         if (!fBootFBMap) {
             IODeviceMemory *mem = ifb->getApertureRange(kIOFBSystemAperture);
             if (!mem) { ALOG("boot framebuffer %s: no system aperture", ifb->getName()); return kIOReturnNoMemory; }
-            fBootFBPhys = mem->getPhysicalAddress();
+            fBootFBPhys = mem->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);   // not getPhysicalAddress(): with VT-d on that is a DMA address
             fBootFBMap = mem->map(kIOMapWriteCombineCache);
             mem->release();
             if (!fBootFBMap) { ALOG("boot framebuffer %s: aperture map failed", ifb->getName()); return kIOReturnNoMemory; }
