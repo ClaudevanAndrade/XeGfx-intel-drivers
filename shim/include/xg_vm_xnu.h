@@ -32,8 +32,9 @@ xg_vm_xmem_t xg_vm_x_map_at(xg_vm_xmem_t resv, void *va, const unsigned long lon
 /* put the reservation's own backing back over [va, va + size) */
 int xg_vm_x_unmap_at(xg_vm_xmem_t resv, void *va, unsigned long long size);
 void xg_vm_x_release(xg_vm_xmem_t xm);
-/* wire npages of the calling process from uaddr (page aligned); pa[] gets each page; released by xg_vm_x_release */
-xg_vm_xmem_t xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, unsigned long long *pa);
+/* wire npages of the calling process from uaddr (page aligned); pa[] gets each page; released by xg_vm_x_release.
+ * *gone: it failed because the process has nothing mapped at some of these addresses any more */
+xg_vm_xmem_t xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, unsigned long long *pa, int *gone);
 /*
  * I-123: may the calling process's range be held for reading only (i915 userptr READ_ONLY)? 1: every page readable
  * and some region not writable, each such region anonymous, SM_PRIVATE and referenced once; 0: all writable; -1: a
@@ -43,6 +44,8 @@ xg_vm_xmem_t xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, in
 int xg_vm_x_user_ro(unsigned long long uaddr, unsigned long long len);
 /* debug.xegfx_userptr_ro: userptr objects made read-only so far (its presence tells the Metal plugin this kext has I-123) */
 extern int xg_userptr_ro_count;
+/* debug.xegfx_userptr_gone: userptr objects whose memory the process had taken away before the GPU first saw them */
+extern int xg_userptr_gone_count;
 /* map n physical ranges, in order, into the kernel at an address IOKit picks; *kva gets it */
 xg_vm_xmem_t xg_vm_x_map_kernel(const unsigned long long *pa, const unsigned long long *len, unsigned int n, int cache,
     void **kva);

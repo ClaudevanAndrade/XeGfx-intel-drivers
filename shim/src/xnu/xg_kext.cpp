@@ -1535,6 +1535,8 @@ SYSCTL_INT(_debug, OID_AUTO, xegfx_progress, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_pr
 SYSCTL_INT(_debug, OID_AUTO, xegfx_wdog, CTLFLAG_RW | CTLFLAG_LOCKED, &gWdog, 0, "stage stall panic, seconds");
 SYSCTL_INT(_debug, OID_AUTO, xegfx_userptr_ro, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_userptr_ro_count, 0,
     "userptr objects held read-only (I-123)");
+SYSCTL_INT(_debug, OID_AUTO, xegfx_userptr_gone, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_userptr_gone_count, 0,
+    "no-copy buffers whose memory was unmapped before the GPU saw it (issues 35, 54)");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_hold, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_hold_sysctl,
     "I", "panic unless reset to 0 within this many seconds (0 disarms)");
 static int xegfx_log_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *);
@@ -1546,7 +1548,7 @@ SYSCTL_STRING(_debug, OID_AUTO, xegfx_env, CTLFLAG_RW | CTLFLAG_LOCKED, xg_env, 
 static struct sysctl_oid *const gOids[] = {
 	&sysctl__debug_xegfx_stage, &sysctl__debug_xegfx_results, &sysctl__debug_xegfx_fd, &sysctl__debug_xegfx_mem, &sysctl__debug_xegfx_running,
 	&sysctl__debug_xegfx_progress, &sysctl__debug_xegfx_wdog, &sysctl__debug_xegfx_env, &sysctl__debug_xegfx_log,
-	&sysctl__debug_xegfx_hold, &sysctl__debug_xegfx_userptr_ro,
+	&sysctl__debug_xegfx_hold, &sysctl__debug_xegfx_userptr_ro, &sysctl__debug_xegfx_userptr_gone,
 	&sysctl__debug_xegfx_stress,
 	&sysctl__debug_xegfx_trace,
 	&sysctl__debug_xegfx_spin,

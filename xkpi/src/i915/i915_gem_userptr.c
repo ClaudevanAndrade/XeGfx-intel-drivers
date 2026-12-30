@@ -232,6 +232,33 @@ static int i915_gem_object_userptr_unbind(struct drm_i915_gem_object *obj)
 	return err;
 }
 
+/*
+ * <wtl> Issues 35 and 54: ANV names every memory of the process in each execbuffer, used or not, and the pages of a new
+ * userptr are held at the first one. macOS lets a program unmap the memory under a no-copy buffer that no command uses,
+ * and CoreAnimation is a program too: failing the execbuffer took the GPU from the whole process, and with it WindowServer.
+ * The object gets zeroed pages of its own instead. One page each: release_pages() frees them one by one, and the shim has
+ * no second reference to give (get_page). </wtl>
+ */
+static int xg_userptr_stand_in(struct drm_i915_gem_object *obj, struct page **pvec, unsigned long num_pages)
+{
+	static atomic_t logs = ATOMIC_INIT(0);
+	unsigned long i;
+
+	for (i = 0; i < num_pages; i++) {
+		pvec[i] = alloc_page(GFP_KERNEL | __GFP_ZERO);
+		if (!pvec[i]) {
+			while (i--)
+				__free_page(pvec[i]);
+			return -ENOMEM;
+		}
+	}
+	__atomic_fetch_add(&xg_userptr_gone_count, 1, __ATOMIC_RELAXED);
+	if (atomic_inc_return(&logs) <= 64)
+		printk("xegfx: the memory of a no-copy buffer (0x%lx, %lu pages) was unmapped before the GPU saw it: empty pages in its place\n",
+		       (unsigned long)obj->userptr.ptr, num_pages);
+	return 0;
+}
+
 int i915_gem_object_userptr_submit_init(struct drm_i915_gem_object *obj)
 {
 	const unsigned long num_pages = obj->base.size >> PAGE_SHIFT;
@@ -292,6 +319,11 @@ int i915_gem_object_userptr_submit_init(struct drm_i915_gem_object *obj)
 			gup_flags &= ~FOLL_WRITE;
 			became_ro = true;
 			continue;
+		}
+		if (ret == -ENXIO && pinned == 0) {
+			ret = xg_userptr_stand_in(obj, pvec, num_pages);
+			if (ret == 0)
+				ret = num_pages;
 		}
 		/* </wtl> */
 		if (ret < 0)

@@ -259,7 +259,8 @@ linux_get_user_pages_internal(vm_map_t map, unsigned long start, int nr_pages,
 	prot = write ? (VM_PROT_READ | VM_PROT_WRITE) : VM_PROT_READ;
 	len = ptoa((vm_offset_t)nr_pages);
 	count = vm_fault_quick_hold_pages(map, start, len, prot, pages, nr_pages);
-	return (count == -1 ? -EFAULT : nr_pages);
+	/* <wtl> XNU: -2, the memory is not there any more: i915_gem_userptr.c goes on without it </wtl> */
+	return (count == -2 ? -ENXIO : count == -1 ? -EFAULT : nr_pages);
 }
 
 int

@@ -435,13 +435,14 @@ xg_vm_x_release(xg_vm_xmem_t xm)
  * a kernel thread has no user range to wire and gets nothing.
  */
 extern "C" xg_vm_xmem_t
-xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, unsigned long long *pa)
+xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, unsigned long long *pa, int *gone)
 {
 	task_t task = current_task();
 	IOMemoryDescriptor *md;
 	xg_vm_xmem_t xm;
 	IOReturn ret;
 
+	*gone = 0;
 	if (task == kernel_task || npages == 0 || (uaddr & PAGE_MASK) != 0)
 		return nullptr;
 	md = IOMemoryDescriptor::withAddressRange(uaddr, (mach_vm_size_t)npages * PAGE_SIZE,
@@ -449,7 +450,10 @@ xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, u
 	if (md == nullptr)
 		return nullptr;
 	if ((ret = md->prepare()) != kIOReturnSuccess) {
-		/* the execbuffer fails with EFAULT (N-283, issue 21): the process no longer maps this range. Eight lines a
+		/* 1 is KERN_INVALID_ADDRESS, as IOKit hands it on: nothing is mapped there. Any other reason (no memory, a
+		 * protection) may be over at the next try, so it stays a failure */
+		*gone = ret == KERN_INVALID_ADDRESS;
+		/* the execbuffer failed with EFAULT (N-283, issue 21): the process no longer maps this range. Eight lines a
 		 * boot were gone before WindowServer's turn came: the first 8 of a process, 64 processes' worth */
 		static volatile SInt32 last_pid, of_pid;
 		int pid = proc_selfpid();
@@ -501,6 +505,7 @@ xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, u
  * stores) or copy-on-write shared after a fork (SM_COW, ref_count > 1) returns -1, and the plugin copies it (I-122).
  */
 int xg_userptr_ro_count;
+int xg_userptr_gone_count;
 
 extern "C" int
 xg_vm_x_user_ro(unsigned long long uaddr, unsigned long long len)

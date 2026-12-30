@@ -2423,13 +2423,14 @@ pmap_extract_and_hold(pmap_t pmap, vm_offset_t va, vm_prot_t prot)
  * page gets a one-page USER run so PHYS_TO_VM_PAGE and the vm_page wire counts work as on FreeBSD. LinuxKPI's
  * put_page unwires a page; its last unwire frees the run, and the last run of a hold completes the IOKit wiring. A
  * page held twice (two userptr objects over one buffer) is wired again on its existing run.
+ * -1: it failed. -2: the memory is not there any more: nothing is mapped, or the address already belongs to a buffer of the GPU.
  */
 int
 vm_fault_quick_hold_pages(vm_map_t map, vm_offset_t addr, vm_size_t len, vm_prot_t prot, vm_page_t *ma,
     int max_count)
 {
 	vm_offset_t start = trunc_page(addr), end = round_page(addr + len);
-	int n = (int)atop(end - start), i;
+	int n = (int)atop(end - start), i, gone = 0;
 	unsigned long long *pa;
 	struct xg_vm_hold *h;
 
@@ -2446,11 +2447,11 @@ vm_fault_quick_hold_pages(vm_map_t map, vm_offset_t addr, vm_size_t len, vm_prot
 	}
 	h->refs = 1;	/* this function's own; dropped at the end */
 	unsigned long long xt = xg_pgstat_now();
-	h->xm = xg_vm_x_hold_user(start, (unsigned int)n, (prot & VM_PROT_WRITE) != 0, pa);
+	h->xm = xg_vm_x_hold_user(start, (unsigned int)n, (prot & VM_PROT_WRITE) != 0, pa, &gone);
 	if (h->xm == NULL) {
 		free(h, M_XGVM);
 		free(pa, M_XGVM);
-		return (-1);
+		return (gone ? -2 : -1);
 	}
 	xg_pgstat_add(XG_PG_HOLD_IOKIT, xt, n);
 	unsigned long segs = 1, runs = 0;
@@ -2467,6 +2468,7 @@ vm_fault_quick_hold_pages(vm_map_t map, vm_offset_t addr, vm_size_t len, vm_prot
 			if (atomic_fetchadd_int(&logs, 1) < 8)
 				printf("xegfx: userptr hold: page %d of 0x%lx (+%d) failed (run kind %d)\n", i,
 				    (unsigned long)start, n, other);
+			gone = other != 0;
 			goto fail;
 		}
 		xg_pgstat_add(XG_PG_HOLD_BLOCK, xt, runs);
@@ -2489,6 +2491,7 @@ vm_fault_quick_hold_pages(vm_map_t map, vm_offset_t addr, vm_size_t len, vm_prot
 				if (atomic_fetchadd_int(&logs, 1) < 8)
 					printf("xegfx: userptr hold: page %d of 0x%lx (+%d) is a shim page (run kind %d), not user memory\n",
 					    i, (unsigned long)start, n, other);
+				gone = 1;
 				goto fail;
 			}
 			if ((r = xg_vm_run_new(1, XG_RUN_USER)) == NULL)
@@ -2515,7 +2518,7 @@ fail:
 		vm_page_unwire(ma[i], PQ_NONE);
 	free(pa, M_XGVM);
 	xg_vm_hold_put(h);
-	return (-1);
+	return (gone ? -2 : -1);
 }
 
 /* GEM mmap into a process needs IOMemoryDescriptor::createMappingInTask on the object's pages (docs/xg_vm.md) */
