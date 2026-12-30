@@ -38,6 +38,7 @@ struct Hw {
     int needs(uint32_t o) {
         const bool trans = in(o, 0x60000, 0x61000) || in(o, 0x64000, 0x64100) || in(o, 0x70000, 0x70010) || o == 0x70040 || o == 0x70044 || o == 0x420c0 || o == 0x46520 || o == 0x4654c;
         const bool pipe = in(o, 0x70010, 0x71000) || in(o, 0x68100, 0x68300) || in(o, 0x4a400, 0x4a500) || in(o, 0x49000, 0x49100) || o == 0x45270 || in(o, 0x44400, 0x44410);
+        if (in(o, 0x78000, 0x78100)) return v13() ? 5 : 1;              // pipe A's stream compression: display 12 has it in power well 2
         if (trans && o != 0x70040 && o != 0x70044) return 0;
         if (pipe || trans) return v13() ? 5 : 0;
         static const uint32_t other[3] = { 0x61000, 0x62000, 0x63000 };
@@ -45,7 +46,7 @@ struct Hw {
         return -1;
     }
     void wellLost(int i) {
-        for (uint32_t o = 0x42000; o < 0x74000; o += 4) if (needs(o) == i) r(o) = 0;
+        for (uint32_t o = 0x42000; o < 0x79000; o += 4) if (needs(o) == i) r(o) = 0;
         if (i == (v13() ? 5 : 0)) { live = curLive = 0; r(0x7003c) = 0xb1034602; r(0x70028) = 0xa0f; }   // the reset values a Raptor Lake-S came back with
     }
     void wells() {
@@ -116,33 +117,40 @@ struct Hw {
         const bool on = r(0xc7204) & 1, before = was & 1;
         if (power() && !lit) {
             if (darkAt && sim().ns - darkAt < 500000000ull) fault(str("the panel is powered %u ms after it was turned off (eDP asks for 500)", (unsigned)((sim().ns - darkAt) / 1000000)));
-            lit = true; litAt = sim().ns; sinkReset();
+            lit = true; litAt = sim().ns; ratesRead = false; badStart = flaky && !badStart; sinkReset();
         }
         if (!power() && lit) { lit = false; darkAt = sim().ns; cr = eq = false; if (portOn()) fault("the panel loses its power with the port on"); }
         if (on && !before) { r(0xc7200) = 1u << 31 | 1u << 28 | 9; later(1000, [this] { r(0xc7200) = 1u << 31 | 8; }); }
         if (!on && before) { r(0xc7200) = 1u << 31 | 2u << 28 | 3; later(1000, [this] { r(0xc7200) = 0; }); }
         if ((r(0xc7204) & 4) && !on) fault("the backlight is enabled with the panel off");
     }
+    // Panels other people met (WhateverXe's issues) or that Linux has a rule for:
+    bool flaky = false, badStart = false;                                // the link trains only every second time the panel gets power (353: dark until it was off once more)
+    bool remux = false, ratesRead = false;                               // a mux in the cable that has to see the table of rates read each time (Linux: WaEdpLinkRateDataReload)
+    bool dsc = false;                                                    // the firmware sends a compressed picture (106)
+    unsigned earMs = 80;                                                 // how long after its power the panel answers over AUX
+    uint32_t pwm = 0xc8250;                                              // the PWM the backlight hangs on; the PCH has a second one, 100h further (16, 310)
     // a panel that takes its level from the PWM or over AUX, as DPCD 721 says. The firmware chose the PWM; without power it goes back to AUX, at full (issue 43)
     bool forgets = false;
     void ownLight(bool fw) { if (forgets) for (auto &x : { std::pair<uint32_t, uint8_t>{ 0x701, 0x05 }, { 0x702, 0x06 }, { 0x720, 1 }, { 0x721, fw ? 0 : 2 }, { 0x722, fw ? 0 : 0xff }, { 0x723, fw ? 0 : 0xff }, { 0x724, 16 } }) dpcd[x.first] = x.second; }
-    double glow() { return !(dpcd[0x720] & 1) || !(r(0xc7204) & 4) ? 0 : (dpcd[0x721] & 3) == 2 ? (dpcd[0x722] << 8 | dpcd[0x723]) / 65535. : !(r(0xc8250) >> 31) || !r(0xc8254) ? 0 : (double)r(0xc8258) / r(0xc8254); }
-    void sinkReset() { dpcd = m->dpcd; ownLight(false); for (uint32_t a : { 0x100u, 0x101u, 0x102u, 0x107u, 0x108u, 0x115u, 0x170u, 0x202u, 0x203u, 0x204u, 0x2008u }) dpcd[a] = 0; dpcd[0x600] = 1; }
+    double glow() { return !(dpcd[0x720] & 1) || !(r(0xc7204) & 4) ? 0 : (dpcd[0x721] & 3) == 2 ? (dpcd[0x722] << 8 | dpcd[0x723]) / 65535. : !(r(pwm) >> 31) || !r(pwm + 4) ? 0 : (double)r(pwm + 8) / r(pwm + 4); }
+    void sinkReset() { dpcd = m->dpcd; ownLight(false); for (uint32_t a : { 0x100u, 0x101u, 0x102u, 0x107u, 0x108u, 0x115u, 0x160u, 0x170u, 0x202u, 0x203u, 0x204u, 0x2008u }) dpcd[a] = 0; dpcd[0x600] = 1; }
     // does what the port sends and what the sink was told go together
     void train() {
         const uint32_t tp = r(0x60540); const unsigned pat = tp >> 8 & 7, n = m->lanes, told = dpcd[0x102] & 15;
         const bool sent = portOn() && portClock() && (tp >> 31) && (r(0x64000) >> 1 & 7) == n - 1 && lit && dpcd[0x600] == 1 && phyKept();
         const bool agree = (coding || m->coding == 2) && (dpcd[0x101] & 0x1f) == (m->dpcd.at(0x101) & 0x1f) &&
-                           (m->dpcd.at(0x115) ? dpcd[0x115] == m->dpcd.at(0x115) : dpcd[0x100] == m->dpcd.at(0x100));   // an eDP 1.4 panel is told an entry of its table
+                           (m->dpcd.at(0x115) ? dpcd[0x115] == m->dpcd.at(0x115) && (!remux || ratesRead) : dpcd[0x100] == m->dpcd.at(0x100));   // an eDP 1.4 panel is told an entry of its table
         if (!sent || !agree) cr = eq = false;
         else if (told == 1 && pat == 0) { cr = true; eq = false; }
         else if (cr && ((told == 2 && pat == 1) || (told == 3 && pat == 4))) { if (!eq) trainings++; eq = true; }
         else if (told == 0 && pat != 3) cr = eq = false;
-        if (noLock && trainedOnce && told) eq = false;
-        const uint8_t l = (uint8_t)((cr ? 1 : 0) | (eq ? 6 : noLock && cr && told > 1 ? 2 : 0)); trainedOnce = true;
+        if (((noLock && trainedOnce) || badStart) && told) eq = false;
+        const bool deaf = oneWrite && told > 1 && !inOne; if (deaf) eq = false;      // wants the pattern and the lanes' levels in one message
+        const uint8_t l = (uint8_t)((cr ? 1 : 0) | (eq ? 6 : (noLock || deaf || badStart) && cr && told > 1 ? 2 : 0)); trainedOnce = true;
         dpcd[0x202] = n > 1 ? (uint8_t)(l | l << 4) : l; dpcd[0x203] = n > 2 ? (uint8_t)(l | l << 4) : 0; dpcd[0x204] = eq ? 0x81 : 0x80;
     }
-    bool noLock = false, trainedOnce = false, noLatency = false;
+    bool oneWrite = false, inOne = false, noLock = false, trainedOnce = false, noLatency = false;
     bool coding = true;                                                  // what was last written to DPCD 108, which some panels do not read back
     bool phyKept() { for (uint32_t o : { 0x162104u, 0x162108u, 0x162120u }) if (fw.count(o) && r(o) != fw[o]) return false; return true; }
     uint8_t dpcdRead(uint32_t a) { if (a >= 0x202 && a <= 0x204) train(); if (a == 0x108 && m->coding) return 0; auto i = dpcd.find(a); return i == dpcd.end() ? 0 : i->second; }
@@ -156,12 +164,12 @@ struct Hw {
         uint32_t &c = r(0x64010); const unsigned n = c >> 20 & 31; uint8_t q[20], a[20] = {}; unsigned len = 1; auxN++;
         for (unsigned i = 0; i < 20; i++) q[i] = (uint8_t)(r(0x64014 + (i & ~3u)) >> (24 - 8 * (i & 3)));
         if (r(0x45504) & 0xb) fault(str("an AUX transfer while DC states are allowed (DC_STATE_EN %08x)", r(0x45504)));
-        const bool ear = (r(0x45444) & 1) && lit && sim().ns - litAt >= 80000000ull;
+        const bool ear = (r(0x45444) & 1) && lit && sim().ns - litAt >= earMs * 1000000ull;
         c &= ~(1u << 31 | 1u << 30 | 1u << 28 | 1u << 25 | 31u << 20);
         if (!ear) { c |= 1u << 30 | 1u << 28; return; }                  // done, and timed out
         const unsigned cmd = q[0] >> 4, size = n > 3 ? q[3] + 1u : 0; const uint32_t at = (q[0] & 15u) << 16 | q[1] << 8 | q[2];
-        if (cmd == 9) { for (unsigned i = 0; i < size; i++) a[1 + i] = dpcdRead(at + i); len += size; }
-        else if (cmd == 8) for (unsigned i = 0; i < size; i++) dpcdWrite(at + i, q[4 + i]);
+        if (cmd == 9) { if (at == 0x10 && size == 16) ratesRead = true; for (unsigned i = 0; i < size; i++) a[1 + i] = dpcdRead(at + i); len += size; }
+        else if (cmd == 8 && (at != 0x102 || ((inOne = size > m->lanes), true))) for (unsigned i = 0; i < size; i++) dpcdWrite(at + i, q[4 + i]);
         else if ((cmd & 3) == 0) { if (size) i2cAt = q[4]; }             // I2C over AUX: the EDID's offset
         else if ((cmd & 3) == 1) { for (unsigned i = 0; i < size; i++) a[1 + i] = i2cAt < edid.size() ? edid[i2cAt] : 0xff, i2cAt++; len += size; }
         for (unsigned i = 0; i < 20; i += 4) r(0x64014 + i) = (uint32_t)a[i] << 24 | a[i + 1] << 16 | a[i + 2] << 8 | a[i + 3];
@@ -252,8 +260,8 @@ struct Hw {
         case 0x70058: r(o) = was & ~v; break;
         case 0xc7200: r(o) = was; break;
         case 0xc7204: pps(was); break;
-        case 0xc8250: if (clr && (r(0xc7204) & 4) && r(0xc8258)) fault("the backlight's PWM stops at a level other than 0 with the backlight on"); break;
-        case 0xc8258: if (v > r(0xc8254)) fault(str("a backlight duty of %u in a period of %u", v, r(0xc8254))); break;
+        case 0xc8250: case 0xc8350: if (o == pwm && clr && (r(0xc7204) & 4) && r(pwm + 8)) fault("the backlight's PWM stops at a level other than 0 with the backlight on"); break;
+        case 0xc8258: case 0xc8358: if (v > r(o - 4)) fault(str("a backlight duty of %u in a period of %u", v, r(o - 4))); break;
         case 0x64010: r(o) = v & ~(v & (1u << 30 | 1u << 28 | 1u << 25)); if (v >> 31) aux(); break;
         case 0x138124: if (v >> 31) { pcode(v); r(o) = (v & 0x7fffff00u) | (noLatency && (v & 0xff) == 6 ? 1u : 0); } break;
         }
@@ -270,7 +278,7 @@ struct Hw {
             { 0x46000, 0x46018 }, { 0x46070, 0x46074 }, { 0x46140, 0x46144 }, { 0x46430, 0x46438 }, { 0x46520, 0x46550 }, { 0x49000, 0x49060 }, { 0x4a400, 0x4a490 },
             { 0x51000, 0x51008 }, { 0x60000, 0x60060 }, { 0x6007c, 0x60080 }, { 0x60400, 0x60440 }, { 0x60540, 0x60548 }, { 0x60800, 0x60870 }, { 0x60900, 0x60904 }, { 0x64000, 0x64028 }, { 0x64100, 0x64104 }, { 0x64c00, 0x64c04 },
             { 0x68170, 0x68198 }, { 0x68270, 0x68284 }, { 0x6fa88, 0x6fa8c }, { 0x70000, 0x70060 }, { 0x70080, 0x7008c }, { 0x700ac, 0x700b0 }, { 0x70140, 0x70180 }, { 0x70180, 0x701d0 }, { 0x70240, 0x70280 }, { 0x70280, 0x70284 },
-            { 0x71008, 0x7100c }, { 0x72008, 0x7200c }, { 0x73008, 0x7300c }, { 0x80000, 0x90000 }, { 0xc2000, 0xc2004 }, { 0xc2020, 0xc2024 }, { 0xc6200, 0xc6208 }, { 0xc7200, 0xc7210 }, { 0xc8250, 0xc825c }, { 0xc8350, 0xc835c },
+            { 0x71008, 0x7100c }, { 0x72008, 0x7200c }, { 0x73008, 0x7300c }, { 0x78000, 0x78008 }, { 0x80000, 0x90000 }, { 0xc2000, 0xc2004 }, { 0xc2020, 0xc2024 }, { 0xc6200, 0xc6208 }, { 0xc7200, 0xc7210 }, { 0xc8250, 0xc825c }, { 0xc8350, 0xc835c },
             { 0x101000, 0x101040 }, { 0x138124, 0x138130 }, { 0x162000, 0x162c00 }, { 0x164280, 0x164294 },
         };
         for (auto &k : known) if (in(o, k.first, k.second)) return;
@@ -290,9 +298,11 @@ struct Hw {
     void boot(const Machine &mm, uint8_t *b) {
         m = &mm; bar = b; R = (uint32_t *)b;
         for (auto &x : m->regs) { if (x.first == 1) lat[0] = x.second; else if (x.first == 2) lat[1] = x.second; else if (x.first == 3) sagv = x.second; else r(x.first) = x.second; }
+        if (pwm != 0xc8250) for (uint32_t o : { 0u, 4u, 8u }) { r(pwm + o) = r(0xc8250 + o); r(0xc8250 + o) = 0; }
+        if (dsc) r(0x78004) = 1u << 31;
         for (uint32_t o = 0; o < 0x200000; o += 4) if (r(o)) fw[o] = r(o);
         cfgWant[0] = r(cfg(pll(), 0)); cfgWant[1] = r(cfg(pll(), 1));
-        dpcd = m->dpcd; ownLight(true); dpcd[0x600] = 1; lit = true; litAt = 0; cr = eq = true; frameAt = sim().ns; train();
+        dpcd = m->dpcd; dpcd[0x160] = dsc; ownLight(true); dpcd[0x600] = 1; lit = ratesRead = true; litAt = 0; cr = eq = true; frameAt = sim().ns; train();
     }
 };
 inline Hw &hw() { static Hw h; return h; }

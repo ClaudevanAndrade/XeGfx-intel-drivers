@@ -72,7 +72,8 @@ static void picture(uint32_t w = 0, uint32_t h = 0, int hz = 0) {
     const uint64_t rate = (uint64_t)M->pclk * (sc ? (uint64_t)sw * sh * 1000 / (M->w * M->h) : 1000) / 1000000;
     if (2ull * cdclkKhz() * 1001 / 1000 < rate) fault(str("CDCLK of %u kHz for %llu kHz of pixels", cdclkKhz(), (unsigned long long)rate));
     const bool aux = hw().forgets && (hw().dpcd[0x721] & 3) == 2;        // the panel does not look at the PWM
-    if (!aux && (!(G(0xc8250) >> 31) || !G(0xc8254) || !G(0xc8258))) fault(str("no light: PWM %08x, %u of %u", G(0xc8250), G(0xc8258), G(0xc8254)));
+    if (const uint32_t p = k.pwm; !aux && (!(G(p) >> 31) || !G(p + 4) || !G(p + 8))) fault(str("no light: PWM %05x %08x, %u of %u", p, G(p), G(p + 8), G(p + 4)));
+    if ((G(0x78004) >> 31) != (k.dpcd[0x160] & 1u)) fault(str("garbled: the pipe %s its picture and the panel is told %02x", G(0x78004) >> 31 ? "compresses" : "does not compress", k.dpcd[0x160]));
     if (!(G(0xc7204) & 4)) fault("no light: the panel's backlight is not enabled");
     if (hw().forgets && asked) if (const double g = hw().glow(), w = 13 / 255. + asked / 65535. * 242 / 255; g < w - .01 || g > w + .01) fault(str("the panel shines at %.0f %%, %.0f %% was asked for (DPCD 721 %02x)", g * 100, w * 100, hw().dpcd[0x721]));
 }
@@ -190,7 +191,11 @@ int main(int argc, char **argv) {
     }
     hw().noLatency = opt["nolatency"];                                   // the power controller does not give the memory's latencies
     hw().forgets = opt["forgets"];                                       // a panel that forgets who sets its brightness (issue 43)
+    hw().oneWrite = opt["onewrite"];                                     // a panel that wants pattern and levels in one message (issue 46)
     hw().noLock = opt["nolock"];                                         // a panel that never gets symbol lock once it was off (issue 46)
+    hw().flaky = opt["flaky"]; hw().remux = opt["remux"]; hw().dsc = opt["dsc"];   // hw.h says what each is
+    if (opt["slow"]) hw().earMs = (unsigned)opt["slow"];
+    if (opt["pwm2"]) hw().pwm = 0xc8350;
     boot(); mapped(0x10000000, 0x3000000); mapped(0x14000000, 0x3000000); step("in use"); use(); picture();
     step("a picture in X tiles"); { const bool took = flip(0x10000000, (M->w * 4 + 511) / 512 * 512, true); idle(40); if (took != (M->ver == 12)) fault(took ? "X tiles are taken on a display that cannot read them" : "X tiles are refused"); picture(); use(); picture(); }
     if (what == "modes") modes();
@@ -198,6 +203,11 @@ int main(int argc, char **argv) {
     else if (what == "panel") { for (int i = 0; i < 2; i++) { step("panel test"); const auto was = settings(); if (const int e = sysctlSet("xefb_panel_test", 2)) fault(str("the panel test is refused: %d", e)); idle(5000); picture(); same(was, settings()); use(); picture(); } }
     else if (what == "sleep") for (int i = 1; i <= 2; i++) { sleepOnce(DISPLAY, str("display sleep %d", i)); sleepOnce(KEEPS, str("sleep with the power kept %d", i)); sleepOnce(DARK, str("sleep with a dark wake %d", i)); }
     else if (what == "s3") for (int i = 1; i <= 2; i++) { sleepOnce(S3, str("S3 %d", i)); sleepOnce(DISPLAY, str("display sleep after S3 %d", i)); }
+    else if (what == "end") {                                            // the session ends with a picture in tiles on the plane, then the Mac turns off: no stripes on the way (WhateverXe 282)
+        step("the session ends"); flip(0x10000000, (M->w * 4 + 511) / 512 * 512, M->ver == 12); idle(20); wsaa(0); idle(200); picture();
+        step("shutdown"); fb->systemWillShutdown(0xe0000250); idle(100); picture(); to(1); to(0); idle(300);
+        if (hw().glow() > 0) fault("the backlight stays on");
+    }
     else if (what != "start") { printf("no scenario %s\n", what.c_str()); return 2; }
     for (uint32_t o : hw().odd) fault(str("register %05x is not in the model", o));
     for (auto &f : sim().faults) printf("  %s\n", f.c_str());

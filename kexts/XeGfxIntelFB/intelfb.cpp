@@ -147,11 +147,22 @@ static bool xifbDpcd(uint32_t addr, uint8_t *v, bool write)
     }
     return false;
 }
-// 1 to 4 DPCD bytes in one write
+// DPCD bytes in one read, up to 16
+static bool xifbDpcdGet(uint32_t addr, uint8_t *b, int n)
+{
+    const uint8_t tx[4] = { (uint8_t)(0x90 | (addr >> 16 & 0xf)), (uint8_t)(addr >> 8), (uint8_t)addr, (uint8_t)(n - 1) }; uint8_t rx[17];
+    if (n < 1 || n > 16) return false;
+    for (int t = 0; t < 7; t++) {
+        if (xifbAux(tx, 4, rx, n + 1) == n + 1 && !(rx[0] & 0xf0)) { bcopy(rx + 1, b, (size_t)n); return true; }
+        IODelay(500);
+    }
+    return false;
+}
+// 1 to 5 DPCD bytes in one write
 static bool xifbDpcdPut(uint32_t addr, const uint8_t *b, int n)
 {
-    uint8_t tx[8] = { (uint8_t)(0x80 | (addr >> 16 & 0xf)), (uint8_t)(addr >> 8), (uint8_t)addr, (uint8_t)(n - 1) }, rx[2];
-    if (n < 1 || n > 4) return false;
+    uint8_t tx[9] = { (uint8_t)(0x80 | (addr >> 16 & 0xf)), (uint8_t)(addr >> 8), (uint8_t)addr, (uint8_t)(n - 1) }, rx[2];
+    if (n < 1 || n > 5) return false;
     for (int i = 0; i < n; i++) tx[4 + i] = b[i];
     for (int t = 0; t < 7; t++) {
         if (xifbAux(tx, 4 + n, rx, 2) >= 1 && !(rx[0] & 0xf0)) return true;
@@ -790,7 +801,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if ((v & ~XIFB_PW_KNOWN) || !fPowerLock) return kIOReturnBadArgument;
         if (((v & XIFB_PW_WM) && !fWmTop) || ((v & XIFB_PW_MEMUP) && !isDisplay12()) || ((v & XIFB_PW_DCPR) && isMtl())) return kIOReturnUnsupported;
         if ((v & XIFB_PW_DMC) && !(fPower & XIFB_PW_DMC) && !xifbDmcFw(fDevice)) return kIOReturnUnsupported;
-        if ((v & XIFB_PW_WELLS) && !isDisplay12()) return kIOReturnUnsupported;
+        if ((v & XIFB_PW_WELLS) && (!isDisplay12() || fDsc)) return kIOReturnUnsupported;
         if ((v & XIFB_PW_DBUF) && !(fPower & XIFB_PW_DBUF) && !dbufMovable()) return kIOReturnUnsupported;
         if ((v & XIFB_PW_QGV) && (!isDisplay12() || isMtl())) return kIOReturnUnsupported;
         if ((v & XIFB_PW_BLANK) && !(fPower & XIFB_PW_BLANK) && (!fCurReady || !fBlankCall)) return kIOReturnUnsupported;
@@ -947,9 +958,14 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         for (uint32_t i = 0; i <= ms * 10; i++) { if ((rd(off) & mask) == want) return true; IODelay(100); }
         return false;
     }
+    // The firmware sends the panel a compressed picture (DSC). Without power the panel forgets that it is one and the pipe loses its
+    // tables, and nothing here sets either up again: such a panel stays on. In start(), with the firmware's wells still on (display 12
+    // has pipe A's compression in power well 2, 13 in the pipe's own)
+    bool fDsc = false;
+    bool dscOn() { return !isMtl() && (rd(0x45404) & (isDisplay12() ? 1u << 2 : 1u << 10)) && (rd(0x78004) & (1u << 31 | 1u << 15)); }
     bool panelCapable() {
         const uint32_t f = rd(0x60400), dpclka = rd(0x164280);
-        return psrCapable() && fBlPeriod && (f & (1u << 31)) && ((f >> 24) & 7) == 2 && ((f >> 27) & 0xf) == 1 &&
+        return !fDsc && psrCapable() && fBlPeriod && (f & (1u << 31)) && ((f >> 24) & 7) == 2 && ((f >> 27) & 0xf) == 1 &&
                (rd(0x64000) & (1u << 31)) && (rd(0xc7200) & (1u << 31)) && (dpclka & 3) <= 1 && !(dpclka & (1u << 10));
     }
     static uint32_t pllEn(unsigned i) { return 0x46010 + 4 * i; }
@@ -1035,13 +1051,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (fMux.reach()) { uint8_t d3 = 2; xifbDpcd(0x600, &d3, true); }   // sink to D3 (intel_dp_set_power)
         // transcoder function: enable off, then the port select (intel_ddi_disable_transcoder_func, display 12+)
         wr(0x60400, s.func & ~(1u << 31)); wr(0x60400, s.func & ~((1u << 31) | (0xfu << 27)));
-        // port buffer and training pattern off, wait for the buffer to go idle (intel_disable_ddi_buf)
-        wr(0x64000, s.ddi & ~(1u << 31)); wr(0x60540, s.tp & ~((1u << 31) | (7u << 8)));
-        if (!waitReg(0x64000, 1u << 7, 1u << 7, 10)) XIFBLOG("panel: port buffer not idle (%08x)", rd(0x64000));
+        portOff();
         wr(0x46140, 0);                                              // transcoder clock off
-        // panel power off (intel_pps_off): power, reset, forced VDD and backlight enable all off; wait for "off, idle"
-        wr(0xc7204, rd(0xc7204) & ~(1u | 2u | 4u | 8u));
-        if (!waitReg(0xc7200, (1u << 31) | (3u << 28), 0, 5000)) XIFBLOG("panel: power not off (%08x)", rd(0xc7200));
+        ppsOff();
         // port clock off, then the PLL: enable off and unlocked, power off
         wr(0x164280, rd(0x164280) | (1u << 10));
         wr(pllEn(s.dpll), rd(pllEn(s.dpll)) & ~(1u << 31)); waitReg(pllEn(s.dpll), 1u << 30, 0, 5);
@@ -1068,11 +1080,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     bool linkTrain() {
         const unsigned lanes = fPnlDpcd[1] & 0x1f;
         if (!lanes || lanes > 4) { fPanelErr = 10; return false; }
-        uint8_t set[4];
-        for (unsigned l = 0; l < 4; l++) set[l] = fPnlDpcd[5 + l] & 0x3f;
+        // the pattern and the lanes' levels go in one message, each time, as i915 does (intel_dp_set_link_train)
+        uint8_t msg[5];
+        for (unsigned l = 0; l < 4; l++) msg[1 + l] = fPnlDpcd[5 + l] & 0x3f;
         const uint32_t tp = (fPnl.tp & ~(7u << 8)) | (1u << 31);
-        uint8_t pat = 0x21; xifbDpcd(0x102, &pat, true);
-        for (unsigned l = 0; l < lanes; l++) xifbDpcd(0x103 + l, &set[l], true);
+        msg[0] = 0x21; xifbDpcdPut(0x102, msg, 1 + (int)lanes);
         fPanelCr = 0;
         const uint32_t crUs = (fPnlDpcd[10] & 0x7f) && fPnlRev < 0x14 ? (fPnlDpcd[10] & 0x7f) * 4000u : 100u;
         for (;;) {
@@ -1085,7 +1097,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         }
         const bool tps3 = fPnlDpcd[9] & 0x40;
         wr(0x60540, tp | ((tps3 ? 4u : 1u) << 8));
-        pat = (tps3 ? 3 : 2) | 0x20; xifbDpcd(0x102, &pat, true);
+        msg[0] = (tps3 ? 3 : 2) | 0x20; xifbDpcdPut(0x102, msg, 1 + (int)lanes);
         const uint32_t us = (fPnlDpcd[10] & 0x7f) ? (fPnlDpcd[10] & 0x7f) * 4000u : 400u;
         for (fPanelEq = 0; fPanelEq < 6; fPanelEq++) {
             if (us >= 1000) IOSleep(us / 1000); else IODelay(us);
@@ -1096,6 +1108,50 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         }
         fPanelErr = 13; return false;
     }
+    uint32_t fPanelAgain = 0;                                        // links that needed the second try
+    // panel power on (intel_pps_on): the hardware keeps the power-cycle delay; wait for "on, idle, no cycle delay"
+    void sinkOn() {
+        wr(0xc7204, (rd(0xc7204) & ~4u) | 1u | 2u);
+        if (!waitReg(0xc7200, (1u << 31) | (3u << 28) | (1u << 27), 1u << 31, 5000)) fPanelErr = 4;
+        // the panel's own power-up time before AUX works (eDP T3, up to 200 ms): the sequencer's delays come from the
+        // firmware and can be near zero (PP_ON_DELAYS 00010001 on the G15), so wait here, then until the sink answers. A mux
+        // that points elsewhere never answers: no longer than needed there
+        IOSleep(200);
+        uint8_t rev = 0; uint32_t auxWait = 0; const uint32_t most = fMux.foreign ? 300 : 800;
+        while (!(fPanelSink = xifbDpcd(0x000, &rev, false)) && auxWait < most) { IOSleep(10); auxWait += 10; }
+        fPanelAuxMs = 200 + auxWait;
+    }
+    // sink to D0, the link settings the firmware chose, the port on, training. The port's clock and the transcoder's set-up are there
+    bool sinkTrain() {
+        const XifbPanel &s = fPnl;
+        uint8_t b = 1; xifbDpcd(0x600, &b, true); IOSleep(1);
+        if (fMux.foreign && fPanelSink) { MuxAux a; fMuxFixed = xifbMuxSinkWrite(a, fMuxSink); }
+        b = 1; xifbDpcd(0x108, &b, true);                            // 8b/10b coding, always, as i915 does: a sink may read back 0 there
+        b = fPnlDpcd[2]; xifbDpcd(0x107, &b, true);
+        if (fPnlDpcd[4] || !fPnlDpcd[0]) {
+            // a mux chip in the cable learns the rates from this read, and forgets them without power (i915 WaEdpLinkRateDataReload)
+            uint8_t rates[16]; xifbDpcdGet(0x010, rates, 16);
+            b = fPnlDpcd[4]; xifbDpcd(0x115, &b, true);
+        } else { b = fPnlDpcd[0]; xifbDpcd(0x100, &b, true); }
+        b = fPnlDpcd[1]; xifbDpcd(0x101, &b, true);
+        // TPS1 on the port, then the port buffer (intel_ddi_prepare_link_retrain)
+        wr(0x60540, (s.tp & ~(7u << 8)) | (1u << 31));
+        wr(0x64000, s.ddi | (1u << 31)); IODelay(600);
+        if (!waitReg(0x64000, 1u << 7, 0, 10)) XIFBLOG("panel: port buffer still idle (%08x)", rd(0x64000));
+        return linkTrain();
+    }
+    // port buffer and training pattern off, wait for the buffer to go idle (intel_disable_ddi_buf)
+    void portOff() {
+        const XifbPanel &s = fPnl;
+        wr(0x64000, s.ddi & ~(1u << 31)); wr(0x60540, s.tp & ~((1u << 31) | (7u << 8)));
+        if (!waitReg(0x64000, 1u << 7, 1u << 7, 10)) XIFBLOG("panel: port buffer not idle (%08x)", rd(0x64000));
+    }
+    // panel power off (intel_pps_off): power, reset, forced VDD and backlight enable all off; wait for "off, idle"
+    void ppsOff() {
+        wr(0xc7204, rd(0xc7204) & ~(1u | 2u | 4u | 8u));
+        if (!waitReg(0xc7200, (1u << 31) | (3u << 28), 0, 5000)) XIFBLOG("panel: power not off (%08x)", rd(0xc7200));
+    }
+    void portPanelOff() { portOff(); ppsOff(); }
     bool panelUp() {
         if (!fPanelOff) return true;
         const uint64_t t0 = mach_absolute_time();
@@ -1119,15 +1175,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         wr(pllEn(s.dpll), rd(pllEn(s.dpll)) | (1u << 31));
         if (!waitReg(pllEn(s.dpll), 1u << 30, 1u << 30, 5)) fPanelErr = 3;
         if (gRestore & 1) lostSeq(xifbPpsRestore(lost, fSeqKept));
-        // panel power on (intel_pps_on): the hardware keeps the power-cycle delay; wait for "on, idle, no cycle delay"
-        wr(0xc7204, (rd(0xc7204) & ~4u) | 1u | 2u);
-        if (!waitReg(0xc7200, (1u << 31) | (3u << 28) | (1u << 27), 1u << 31, 5000)) fPanelErr = 4;
-        // the panel's own power-up time before AUX works (eDP T3, up to 200 ms): the sequencer's delays come from the
-        // firmware and can be near zero (PP_ON_DELAYS 00010001 on the G15), so wait here, then until the sink answers
-        IOSleep(200);
-        uint8_t rev = 0; uint32_t auxWait = 0;
-        while (!(fPanelSink = xifbDpcd(0x000, &rev, false)) && auxWait < 300) { IOSleep(10); auxWait += 10; }
-        fPanelAuxMs = 200 + auxWait;
+        sinkOn();
         // timings, M/N, pipe and plane registers back (count the ones DC5/DC6 lost)
         fPanelRegFix = 0;
         for (unsigned i = 0; i < sizeof(kPnlRegs) / sizeof(kPnlRegs[0]); i++) {
@@ -1151,22 +1199,19 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         // the choice too and leaves PLL 0: a panel on PLL 1 stayed dark (i915 icl_ddi_combo_enable_clock(): the choice, then the gate)
         if ((rd(0x164280) & 3u) != s.dpll) wr(0x164280, (rd(0x164280) & ~3u) | s.dpll);
         wr(0x164280, rd(0x164280) & ~(1u << 10)); wr(0x46140, s.clk); wr(0x60400, s.func & ~(1u << 31));
-        // sink: D0, then the link settings the firmware chose
-        uint8_t b = 1; xifbDpcd(0x600, &b, true); IOSleep(1);
-        if (fMux.foreign && fPanelSink) { MuxAux a; fMuxFixed = xifbMuxSinkWrite(a, fMuxSink); }
-        b = 1; xifbDpcd(0x108, &b, true);                            // 8b/10b coding, always, as i915 does: a sink may read back 0 there
-        b = fPnlDpcd[2]; xifbDpcd(0x107, &b, true);
-        if (fPnlDpcd[4] || !fPnlDpcd[0]) { b = fPnlDpcd[4]; xifbDpcd(0x115, &b, true); } else { b = fPnlDpcd[0]; xifbDpcd(0x100, &b, true); }
-        b = fPnlDpcd[1]; xifbDpcd(0x101, &b, true);
-        // TPS1 on the port, then the port buffer (intel_ddi_prepare_link_retrain)
-        wr(0x60540, (s.tp & ~(7u << 8)) | (1u << 31));
-        wr(0x64000, s.ddi | (1u << 31)); IODelay(600);
-        if (!waitReg(0x64000, 1u << 7, 0, 10)) XIFBLOG("panel: port buffer still idle (%08x)", rd(0x64000));
-        const bool trained = linkTrain();
+        const int before = fPanelErr; bool trained = sinkTrain();
+        // Once more with the panel's power off in between: i915 also gives a link that fails a second whole mode set before it gives up
+        // (intel_dp_start_link_train, seq_train_failures). Not on a mux: xifb_mux.h has its own second try, and the panel may be away
+        if (!trained && !fMux.foreign) {
+            XIFBLOG("panel: the link did not train (err %d, lanes %02x %02x align %02x, %s in %u ms): once more, after 500 ms without power", fPanelErr,
+                    fPanelSt[0], fPanelSt[1], fPanelSt[2], fPanelSink ? "answered" : "no answer", fPanelAuxMs);
+            portPanelOff(); IOSleep(500);
+            fPanelErr = before; fPanelAgain++; sinkOn(); trained = sinkTrain();
+        }
         if (!trained) panelWhy();
         // normal pixels; the sink out of training (intel_dp_stop_link_train)
         wr(0x60540, (s.tp & ~(7u << 8)) | (1u << 31) | (3u << 8));
-        b = 0; xifbDpcd(0x102, &b, true);
+        { uint8_t b = 0; xifbDpcd(0x102, &b, true); }
         // transcoder function, transcoder, plane (hsw_crtc_enable)
         wr(0x60400, s.func);
         wr(XIFB_TRANSCONF, s.conf);
@@ -2717,6 +2762,7 @@ public:
         fCurWanted = curAlloc(); curArm();
         blSetup(OSDynamicCast(IOPCIDevice, provider));
         modeSetup();
+        if (fR && (fDsc = dscOn())) XIFBLOG("panel: the firmware sends it a compressed picture (DSC): it is never turned off");
         if (fR) { recoveryOff("from the start"); wmSetup(); hidpiSetup(); }
         // XeGfxAGDC announces the pipe's colour stages where this says so: displays 12 and 13, whose tables colourWrite()
         // knows (14 has another linearization table, i915 mtl_degamma_lut)
