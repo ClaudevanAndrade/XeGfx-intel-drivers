@@ -6,6 +6,7 @@
   python3 g15/provas.py mac               depois de instalar e reiniciar: o que esta em uso, imagens, cache vazio, WebGL, video, falhas (~1 min, sozinho)
   python3 g15/provas.py feito jogo [nota]     voce fez e deu certo (sono, noite, dia e energia: ele confere no log antes de aceitar)
   python3 g15/provas.py falhou jogo nota      voce fez e deu errado
+  python3 g15/provas.py dispensa dia motivo   quem publica decidiu sair sem ela: fica escrito, nao vira ok (uma que falhou nao se dispensa)
   python3 g15/provas.py pronto [--final]      diz o que falta (beta, ou versao oficial com --final)
 
 A versao e a do pacote ($XB/pacote). Se o codigo do driver mudar depois do pacote, as provas dele nao valem para o codigo novo. Resultados em out/provas/."""
@@ -56,13 +57,14 @@ def estado():
     return r
 def grava(nome, certo, nota):
     os.makedirs(os.path.dirname(arq()), exist_ok=True); nota = re.sub(r'\s+', ' ', nota)[:300]
-    with open(arq(), 'a', encoding='utf-8') as f: f.write(f'{nome}\t{"ok" if certo else "FALHOU"}\t{time.strftime("%d/%m %H:%M")}\t{nota}\n')
-    print(f'{"ok    " if certo else "FALHOU"} {nome}: {nota}', flush=True); return certo
+    como = certo if isinstance(certo, str) else 'ok' if certo else 'FALHOU'
+    with open(arq(), 'a', encoding='utf-8') as f: f.write(f'{nome}\t{como}\t{time.strftime("%d/%m %H:%M")}\t{nota}\n')
+    print(f'{como:<6} {nome}: {nota}', flush=True); return certo
 def mostra(final=True):
     e = estado(); print(f'versao {versao()}\n'); falta = []
     for nome, quem, so_final, oque in LISTA:
         r = e.get(nome)
-        if (not r or r[1] != 'ok') and (final or not so_final): falta.append(nome)
+        if (not r or r[1] not in ('ok', 'pulada')) and (final or not so_final): falta.append(nome)
         print(f'  {(r[1] if r else "falta"):<7}{nome:<12}{ {"codigo": "sozinho", "mac": "sozinho", "voce": "voce"}[quem] + (", so oficial" if so_final else ""):<20}{oque}' + (f'\n{"":>21}{r[2]}: {r[3]}' if r and (r[1] != 'ok' or quem == 'voce') else ''))
     return falta
 
@@ -194,6 +196,11 @@ def main():
         nota = ' '.join(a[2:]); ruim, prova = confere(a[1]) if modo == 'feito' else ('', '')
         if ruim: sys.exit(f'nao gravei: {ruim}' + (f' ({prova})' if prova else ''))
         grava(a[1], modo == 'feito', '; '.join(x for x in (nota, prova) if x) or 'dito por quem testou'); return
+    if modo == 'dispensa':
+        if len(a) < 3 or a[1] not in nomes: sys.exit('qual, e por que? ' + ', '.join(nomes))
+        r = estado().get(a[1])
+        if r and r[1] == 'FALHOU': sys.exit(f'nao gravei: {a[1]} falhou nesta versao ({r[3]})')
+        grava(a[1], 'pulada', ' '.join(a[2:])); return
     if modo not in ('', 'pronto'): sys.exit(__doc__)
     falta = mostra(final or not modo); print(f'\n{"versao oficial" if final or not modo else "beta"}: ' + ('PRONTO' if not falta else 'falta ' + ', '.join(falta)))
     if modo: sys.exit(bool(falta))

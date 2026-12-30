@@ -24,6 +24,13 @@ ok(pronto() == 0 and pronto('--final') == 1, 'the short list done: ready for a b
 for n in so_final: cala(P.grava, n, True, 'x')
 ok(pronto('--final') == 0, 'the whole list done: ready for a release')
 cala(P.grava, 'webgl', False, 'caiu'); ok(pronto() == 1, 'the last result counts: one failure and it is not ready any more')
+def dispensa(*x):
+    sys.argv = ['provas.py', 'dispensa', *x]
+    try: cala(P.main); return True
+    except SystemExit: return False
+ok(not dispensa('jogo') and not dispensa('webgl', 'x'), 'a test is not waived without a reason, nor one the Mac runs by itself')
+cala(P.grava, 'webgl', True, 'x'); cala(P.grava, 'dia', False, 'caiu'); ok(not dispensa('dia', 'pressa') and pronto('--final') == 1, 'one that failed is not waived')
+cala(P.grava, 'dia', True, 'x'); ok(dispensa('dia', 'decidido por quem publica') and pronto('--final') == 0 and P.estado()['dia'][1] == 'pulada', 'one that is waived lets the version out, and stays written as waived')
 open(T + '/pacote/VERSAO', 'w').write('v1-3-gabcdef2\n'); ok(pronto() == 1, 'another package starts from nothing')
 open(P.INST, 'w').write('v1-2-gabcdef1\n'); ok('nao esta instalada' in P.confere('sono')[0], 'a sleep of another version does not count')
 open(P.INST, 'w').write('v1-3-gabcdef2\n'); agora = time.time(); os.utime(P.INST, (agora - 10 * 3600,) * 2); h = lambda s: time.strftime('%Y-%m-%d %H:%M:%S -0300 ', time.localtime(agora - s)); log = []
