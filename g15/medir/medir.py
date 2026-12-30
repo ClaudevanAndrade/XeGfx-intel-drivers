@@ -5,7 +5,7 @@
   python3 g15/medir/medir.py ab --chave debug.x=0,1 --carga 'programa' [--numero 'nome=regex']
   python3 g15/medir/medir.py ab --bits 805306368 --carga 'programa'     os mesmos bits do xe-live, sem e com
   python3 g15/medir/medir.py uso [--app Safari,WebKit] [--nota texto]    um estado so (a bateria, um video, uma versao)
-  python3 g15/medir/medir.py uso parado janela       as duas cenas fixas de cada versao: tela parada e uma janelinha animando (~13 min)
+  python3 g15/medir/medir.py uso parado janela --hz 60,120       as duas cenas fixas de cada versao, tela parada e uma janelinha animando na taxa da tela (~26 min; um arquivo por cena e taxa)
   python3 g15/medir/medir.py compara antes.tsv depois.tsv                dois "uso" de partidas ou versoes diferentes
   python3 g15/medir/medir.py conta arquivo.tsv                           refaz a conta de uma medida gravada
 
@@ -32,7 +32,7 @@ SEG, BLOCO, MINIMO, EXTRA = 5, 6, 5.0, 3          # segundos por leitura, leitur
 RECEITAS = {'60hz': dict(chave='debug.xeaccel_iop_xe_flip_pause=0,1', carga='out/quadros {fps} 100000', diz='a espera da troca de quadro com a tela a 60 Hz'),
             'relogio': dict(chave='debug.xeaccel_boost=0,1', carga='CENA=texto out/zoom-passos 1', diz='o relogio que sobe quando a animacao atrasa'),
             'esperas': dict(bits=805306368, carga='out/tela-cheia nativa 2; out/janelas 1', numero=['maior buraco ms=maior (\\d+) ms', 'buracos > 25 ms=buracos > 25 ms: (\\d+)'], diz='as duas esperas do xe-live')}
-CENAS = {'parado': '', 'janela': 'out/quadros {fps} 100000'}      # as mesmas em toda versao, para o "compara"
+CENAS = {'parado': '', 'janela': 'out/quadros {hz} 100000'}      # as mesmas em toda versao, para o "compara"
 COL = 't hz lado bloco vale W nucleos uhd C2 C6 C8 C10 ws teste outros total quadros mhz bateria tela fonte falhas fundo nums'.split()
 TXT = {'lado', 'fonte', 'fundo', 'nums'}
 MOSTRA = [('W', 'W do processador', 2), ('nucleos', 'W dos nucleos', 2), ('uhd', 'W da UHD', 2), ('bateria', 'W da bateria', 2), ('ws', 'WindowServer %', 1), ('teste', 'programa do teste %', 1),
@@ -263,7 +263,7 @@ class Medida:
             if hz != s.tela():
                 s.taxa = subprocess.Popen([f'{RAIZ}/out/tela-hz', f'{hz:g}'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True); time.sleep(2.5)
                 if s.tela() != hz: s.diz(f'{hz:g} Hz: a tela nao aceitou'); s.solta(); continue
-            if o.carga: s.carga = Carga(o.carga.format(fps=int(min(60, hz or 60)), hz=int(hz)), o.numero); time.sleep(3 if s.ensaio else 20)      # aquece
+            if o.carga: s.carga = Carga(o.carga.format(fps=int(min(60, hz or 60)), hz=int(hz or 60)), o.numero); time.sleep(3 if s.ensaio else 20)      # aquece
             i = 0; alvo = nb
             while i < alvo:
                 for j, l in enumerate(('AB' if i % 2 == 0 else 'BA') if ab else '-'):
@@ -305,8 +305,11 @@ def main():
         if len(o.alvo) != 2: sys.exit('compara antes.tsv depois.tsv')
         (ca, a), (cb, b) = (le(x) for x in o.alvo); print(f'A = {ca.get("nota") or ca.get("versao")}, B = {cb.get("nota") or cb.get("versao")} (medidas separadas: o que muda de uma partida para outra entra junto)')
         if ca.get('usb') != cb.get('usb'): print(f'AVISO: o USB nao era o mesmo. A: {ca.get("usb", "nao gravado")} | B: {cb.get("usb", "nao gravado")}')
-        for k, nome, d in MOSTRA:
-            x, y = (list(blocos(z, k, corta(z)).values()) for z in (a, b))
+        taxas = [h for h in dict.fromkeys(x['hz'] for x in a) if h in {x['hz'] for x in b}]      # 60 so com 60, 120 so com 120
+        if not taxas: sys.exit('PAREI: as duas medidas nao tem nenhuma taxa de tela em comum')
+        for h, k, nome, d in ((h, *m) for h in taxas for m in MOSTRA):
+            if k == MOSTRA[0][0]: print(f'{h:g} Hz:')
+            x, y = (list(blocos(z, k, corta(z)).values()) for z in ([i for i in a if i['hz'] == h], [i for i in b if i['hz'] == h]))
             if len(x) < 5 or len(y) < 5 or not (mean(x) or mean(y)): continue
             va, vb = stdev(x) ** 2 / len(x), stdev(y) ** 2 / len(y); m = mean(y) - mean(x); e = t95(min(len(x), len(y)) - 1) * (va + vb) ** .5
             print(f'   {nome:<22} A {n(mean(x), d):>7}  B {n(mean(y), d):>7}   B-A {n(m, d, True)}, 95%: {n(m - e, d, True)} a {n(m + e, d, True)}   ' + (('B MENOR' if m < 0 else 'B MAIOR') if abs(m) > e else 'sem diferenca clara'))
@@ -321,7 +324,7 @@ def main():
                 if k != 'diz' and not getattr(o, k): setattr(o, k, v)
         if not (o.chave or o.bits): sys.exit('diga a receita, --chave ou --bits')
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143)); signal.signal(signal.SIGHUP, lambda *_: sys.exit(129)); carga = o.carga
-    for cena in (o.alvo if o.modo == 'uso' and o.alvo else ['']):
+    for cena, o.hz in itertools.product(o.alvo if o.modo == 'uso' and o.alvo else [''], o.hz.split(',') if o.modo == 'uso' and o.hz else [o.hz]):
         if cena: o.nome, o.carga = 'uso-' + cena, CENAS[cena]
         else: o.carga = carga
         m = Medida(o)

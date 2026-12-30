@@ -34,11 +34,16 @@ log += [h(9 * 3600) + 'Sleep Entering Sleep state', h(9 * 3600 - 14) + 'DarkWake
 ok(P.confere('sono') == ('', '2 descidas, a maior de 2 min'), 'a lid sleep of 2 minutes: taken'); ok(P.confere('noite')[0] != '', '... but it is not a night'); ok(P.confere('dia')[0] == '', '10 hours since the installation, awake: a day')
 log += [h(8 * 3600) + 'Sleep Entering Sleep state', h(3 * 3600) + 'Wake Wake from Deep Idle']; ok(P.confere('noite')[0] == '' and P.confere('dia')[0] != '', '5 hours asleep: a night, and no longer a day of use')
 os.makedirs(T + '/out/medir'); ok('falta a medida' in P.confere('energia')[0], 'no energy measurement: refused')
-m = lambda c, v, k, d: open(f'{T}/out/medir/uso-{c}-{d}.tsv', 'w').write(f'# nome=uso\n# minutos={k}\n# versao={v}\n')
+m = lambda c, v, k, d, hz=(60, 120): [open(f'{T}/out/medir/uso-{c}-{d}{h}.tsv', 'w').write(f'# nome=uso\n# minutos={k}\n# versao={v}\nt\thz\tlado\n1798554171.98\t{h}\t-\n') for h in hz]
 for c in ('parado', 'janela'): m(c, 'v1-3-gabcdef2', 1.0, 'a')
 ok(P.confere('energia')[0] != '', 'a 1 minute rehearsal: refused')
+for c in ('parado', 'janela'): m(c, 'v1-3-gabcdef2', 5.0, 'b', (60,))
+x = P.confere('energia')[0]; ok('parado a 120 Hz, janela a 120 Hz' in x and 'a 60 Hz' not in x and x.endswith('--hz 120'), 'measured at 60 Hz only: refused, and it asks for 120 Hz alone')
 for c in ('parado', 'janela'): m(c, 'v1-3-gabcdef2', 5.0, 'b')
 ok(cala(P.confere, 'energia')[0][0] == '', '5 minutes, the first version measured: taken as the reference')
+for c in ('parado', 'janela'): m(c, 'v0', 5.0, 'antes', (60,))
+vistos = []; P.roda = lambda cmd, seg=60, **a: (vistos.append([os.path.basename(x) for x in cmd[-2:]]) or '', 0); x = cala(P.confere, 'energia')[1]
+ok(vistos == [[f'uso-{c}-antes60.tsv', f'uso-{c}-b60.tsv'] for c in ('parado', 'janela')] and x.count('de referencia') == 2, 'the version before has 60 Hz only: 60 goes with 60, and 120 becomes the reference')
 for c in ('parado', 'janela'): m(c, 'v0', 5.0, 'antes')
 res = ['   W do processador A 7,00 B 6,90 B-A -0,10, 95%: -0,20 a +0,01   sem diferenca clara']; P.roda = lambda cmd, seg=60, **a: (res[0], 0)
 ok(cala(P.confere, 'energia')[0][0] == '', 'the same energy as the version before: taken'); res[0] = res[0].replace('-0,10', '+0,40').replace('sem diferenca clara', 'B MAIOR'); ok(cala(P.confere, 'energia')[0][0] == '', '0.4 W more: within what two runs of one driver differ')

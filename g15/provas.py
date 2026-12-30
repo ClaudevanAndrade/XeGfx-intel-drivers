@@ -28,11 +28,12 @@ LISTA = [
     ('jogo', 'voce', 0, 'abrir um jogo Unity (Hollow Knight) e jogar 2 min com a tela na Intel'),
     ('sono', 'voce', 0, 'fechar a tampa por 2 min e abrir: imagem, som e janelas normais'),
     ('memoria', 'voce', 0, 'out/copia-viva intel, com tudo salvo: um programa sai com outro ainda usando a memoria dele (issue 32); se falhar, o Mac cai'),
-    ('energia', 'voce', 0, 'python3 g15/medir/medir.py uso parado janela (~13 min, Claude fechado), comparado com a versao anterior'),
+    ('energia', 'voce', 0, 'python3 g15/medir/medir.py uso parado janela --hz 60,120 (~26 min, Claude fechado), cada taxa comparada com a mesma da versao anterior'),
     ('noite', 'voce', 1, 'uma noite dormindo com esta versao (4 h ou mais)'),
     ('dia', 'voce', 1, 'um dia de uso normal com esta versao'),
 ]
 FOLGA = .6      # W: de uma medida para outra, com o mesmo driver, ja muda isto (60 Hz, 29/12)
+TAXAS = 60, 120  # Hz da tela: a energia se mede nas duas, e uma nunca se compara com a outra
 AMB = dict(os.environ, LC_ALL='C')
 def roda(cmd, seg=60, **amb):
     """(codigo, texto). O programa que passar do tempo e parado: o grupo dele, que so tem o que esta prova abriu."""
@@ -166,13 +167,19 @@ def confere(nome):
         t = roda(['sysctl', '-n', 'debug.xegfx_copies'])[0].strip(); n = dict(re.findall(r'(alone|now|made|back) (-?\d+)', t))
         return ('' if int(n.get('made', 0)) > 0 and n['made'] == n['back'] and int(n['alone']) > 0 else 'nesta partida o driver nao segurou e devolveu a memoria de ninguem: out/copia-viva intel'), t
     if nome == 'energia':
-        def achados(v): return {c: [f for f in sorted(glob.glob(f'{RAIZ}/out/medir/uso-{c}-*.tsv')) if (lambda t: (f'# versao={v}\n' in t) if v else (f'# versao={versao()}\n' not in t))(open(f, encoding='utf-8').read(3000)) and re.search(r'^# minutos=([5-9]|\d\d)', open(f, encoding='utf-8').read(3000), re.M)] for c in ('parado', 'janela')}
-        a, o = achados(versao()), achados('')
-        if not all(a.values()): return 'falta a medida: python3 g15/medir/medir.py uso parado janela', ''
-        n = []
-        for c in a:
-            if not o[c]: print(f'{c}: primeira versao medida, fica de referencia'); n.append(c + ' de referencia'); continue
-            t = roda([sys.executable, 'g15/medir/medir.py', 'compara', o[c][-1], a[c][-1]])[0]; print(f'{c}:\n{t}'); w = re.search(r'W do processador.*', t); n.append(c + ' ' + re.sub(r'\s+', ' ', w[0].split('processador')[1]) if w else c + ' sem conta')
+        def taxa(t): m = re.search(r'^\d[\d.]*\t(\d+)', t, re.M); return int(m[1]) if m else 0
+        def achados(desta):
+            r = {}
+            for f in sorted(glob.glob(f'{RAIZ}/out/medir/uso-*.tsv')):
+                t = open(f, encoding='utf-8').read(3000); c = os.path.basename(f).split('-')[1]
+                if (f'# versao={versao()}\n' in t) == desta and re.search(r'^# minutos=([5-9]|\d\d)', t, re.M): r.setdefault((c, taxa(t)), []).append(f)
+            return r
+        a, o, n = achados(True), achados(False), []; faltam = [(c, h) for h in TAXAS for c in ('parado', 'janela') if (c, h) not in a]
+        if faltam: return 'falta a medida de ' + ', '.join(f'{c} a {h} Hz' for c, h in faltam) + f': python3 g15/medir/medir.py uso parado janela --hz {",".join(map(str, dict.fromkeys(h for _, h in faltam)))}', ''
+        for c, h in ((c, h) for h in TAXAS for c in ('parado', 'janela')):
+            nome = f'{c} {h} Hz'
+            if (c, h) not in o: print(f'{nome}: primeira versao medida, fica de referencia'); n.append(nome + ' de referencia'); continue
+            t = roda([sys.executable, 'g15/medir/medir.py', 'compara', o[c, h][-1], a[c, h][-1]])[0]; print(f'{nome}:\n{t}'); w = re.search(r'W do processador.*', t); n.append(nome + ' ' + re.sub(r'\s+', ' ', w[0].split('processador')[1]) if w else nome + ' sem conta')
         sobe = [x for x in n if 'B MAIOR' in x and float(re.search(r'B-A \+(\d+,\d+)', x)[1].replace(',', '.')) > FOLGA]; return (f'gasta mais que a versao anterior (mais de {FOLGA} W)' if sobe else ''), '; '.join(n)
     return '', ''
 def main():

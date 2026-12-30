@@ -52,6 +52,20 @@ v = sum(res(inventa(r, 0, so_b=.03))['certo'] for _ in range(200)); ok(v <= 24, 
 f = tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False, encoding='utf-8'); f.write('# a=x\n# b=y\n# minutos=5\n' + '\t'.join(M.COL) + '\n'); am = inventa(r, -.5); am[1]['nums'] = 'ms=12.5; ms=13.5'
 for a in am: f.write('\t'.join(a[c] if c in M.TXT else f'{a[c]:.6f}' for c in M.COL) + '\n')
 f.close(); c, bm = M.le(f.name); os.unlink(f.name); x, y = res(am), res(bm); ok(c['b'] == 'y' and abs(x['m'] - y['m']) < 1e-4 and bm[1]['num'] == {'ms': [12.5, 13.5]}, 'the recorded file gives the same result')
+def grava(taxas):      # one state measured at each rate: 60 Hz takes 8 W, 120 Hz 11 W, whatever is asked for on top
+    f = tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False, encoding='utf-8'); f.write('# versao=v\n# minutos=5\n' + '\t'.join(M.COL) + '\n')
+    for h, w in taxas:
+        for a in inventa(r, 0, fundo=0, escondido=0): a.update(hz=float(h), tela=float(h), lado='-', W=a['W'] + w); f.write('\t'.join(a[c] if c in M.TXT else f'{a[c]:.6f}' for c in M.COL) + '\n')
+    f.close(); return f.name
+def compara(a, b):
+    so = sys.stdout; sys.stdout = io.StringIO(); sys.argv = ['medir.py', 'compara', a, b]
+    try: M.main(); return sys.stdout.getvalue()
+    except SystemExit as e: return str(e.code)
+    finally: sys.stdout = so
+x, y, z = grava([(60, 0)]), grava([(60, 0), (120, 3)]), grava([(120, 3)]); w = lambda t: [l.split('W do processador')[1] for l in t.split('\n') if 'W do processador' in l]
+t = compara(x, y); ok(len(w(t)) == 1 and 'sem diferenca clara' in w(t)[0] and '60 Hz:' in t and '120 Hz:' not in t, '60 Hz is compared with 60 Hz only, also when the other file has 120 Hz too')
+t = compara(y, y); ok(len(w(t)) == 2 and '60 Hz:' in t and '120 Hz:' in t, 'two rates in both files: two answers'); ok('nenhuma taxa' in compara(x, z), '60 Hz against 120 Hz: refused')
+for f in (x, y, z): os.unlink(f)
 a = {'1': (5, 1.0, '/x/WindowServer'), '2': (9, 2.0, '/x/mds'), '3': (7, 1.0, '/x/teste')}; b = {'1': (5, 2.0, '/x/WindowServer'), '2': (9, 2.5, '/x/mds'), '3': (7, 1.5, '/x/teste'), '4': (8, .25, '/A b/Safari'), '5': (os.getpgrp(), 9.0, 'ps')}
 ok(M.parcelas(a, b, 5, 7, ['safari']) == (20.0, 15.0, 10.0, 'mds 10.0'), 'each program goes to its place: WindowServer, the test, the background, not this meter')
 ok(M.nomes_usb('+-o Root  <a>\n  +-o XHCI@14000000  <b>\n    +-o USB Receiver@14a00000  <c>\n    +-o AW-ELC@14700000  <d>\n') == 'AW-ELC, USB Receiver' and M.nomes_usb('+-o Root\n') == 'nada', 'the USB devices are listed by name')
