@@ -65,6 +65,16 @@ xe_bye() {
 # $1 = the count read back: a write that NVRAM refused must not pass for a confirmation.
 xe_said() { case "$1" in ''|%00) echo "CONFIRMADO: area de trabalho no XeGfx por 3 min (xegfx-boot-starts=$1)";;
   *) echo "NAO CONFIRMADO: a NVRAM nao aceitou a escrita (xegfx-boot-starts=$1); a proxima partida vem sem o XeGfx";; esac; }
+# A hang that the GPU came back from is not a failed start: a damaged video is enough for one, and the next start came up without Metal (30/12). It
+# starts the three minutes again, and the GPU must draw 60 frames more (xe_q: how many it had) before the start counts as good. One that is gone
+# draws none. The log keeps the old lines and drops the oldest, so both their number and the last one are compared with those of the look before.
+xe_q=0; xe_n=0; xe_last=; xe_hung=
+xe_trouble() {   # $1 = the log, $2 = the frames so far. True when there is something new
+  local n last; last=$(grep -aiE 'GPU HANG|wedged|resetting' "$1" 2>/dev/null); n=0; [ -z "$last" ] || n=$(printf '%s\n' "$last" | wc -l | tr -d ' '); last=${last##*$'\n'}
+  set -- "$2" "$xe_n" "$xe_last"; xe_n=$n; xe_last=$last
+  [ "$n" -gt 0 ] && { [ "$n" -gt "$2" ] || [ "$last" != "$3" ]; } || return 1
+  xe_hung=1; xe_q=${1:-0}
+}
 nap() { sleep "$1" & wait $!; }   # a plain sleep would hold the trap back until it ends
 # What is left when the rest of this script is done: a look every 5 s, and every minute after the first 5 (WindowServer may have started again).
 gc6_rest() { while [ -n "$GC6" ]; do gc6_look; [ -n "$GC6" ] || break; if [ $SECONDS -lt 300 ]; then nap 5; else nap 60; fi; done; }
@@ -83,12 +93,14 @@ bons=0; ws0=; case "$BA" in *" xegfxboot=1 "*) NAT=1;; *) NAT=;; esac
 for i in $(seq 1 720); do
   ws=$(pgrep -x WindowServer | head -1); q=$(s debug.xeaccel_iop_ok)
   sysctl -b debug.xegfx_log > "$D/xegfx.log.n" 2>/dev/null && mv -f "$D/xegfx.log.n" "$D/xegfx.log"
-  ruim=$(grep -aciE 'GPU HANG|wedged|resetting' "$D/xegfx.log" 2>/dev/null)
-  diz "estagio=$(s debug.xegfx_stage) quadros=$q falhas=$(s debug.xeaccel_iop_fail) windowserver=$ws hang=${ruim:-0}"
+  ruim=; xe_trouble "$D/xegfx.log" "$q" && ruim=1
+  diz "estagio=$(s debug.xegfx_stage) quadros=$q falhas=$(s debug.xeaccel_iop_fail) windowserver=$ws hang=$xe_n"
+  [ -z "$ruim" ] || diz "a GPU travou; se voltou, os 3 minutos recomecam: $xe_last"
   dmesg > "$D/dmesg.n" 2>/dev/null && mv -f "$D/dmesg.n" "$D/dmesg.txt"
   if [ -n "$NAT" ]; then
-    if [ -n "$ws" ] && [ "$ws" = "$ws0" ] && [ "${q:-0}" -ge 60 ] && [ "${ruim:-0}" = 0 ]; then bons=$((bons+1)); else bons=0; fi
-    [ "$bons" -lt 2 ] || xe_good=$SECONDS; [ "${ruim:-0}" = 0 ] || xe_good=
+    if [ -n "$ws" ] && [ "$ws" = "$ws0" ] && [ $((${q:-0} - xe_q)) -ge 60 ] && [ -z "$ruim" ]; then bons=$((bons+1)); else bons=0; fi
+    # after a hang two looks are not enough: a restart in order counts only once the three minutes went by
+    [ "$bons" -lt 2 ] || { [ -n "$xe_hung" ] && [ "$bons" -lt 36 ]; } || xe_good=$SECONDS; [ -z "$ruim" ] || xe_good=
     # zero e -s, nunca -d: apagar nao chega a NVRAM sem um desligamento limpo (N-283), e depois de um corte seco o boot seguinte subiria sem Metal
     [ "$bons" = 36 ] && { nvram xegfx-boot-starts=%00 2>/dev/null; nvram -s 2>/dev/null; diz "$(xe_said "$(nvram xegfx-boot-starts 2>/dev/null | awk -F'\t' '{print $2}')")"
       # modo medida: sem as sondas a cada 5 s (dmesg, logs, sync) depois de confirmar o boot
