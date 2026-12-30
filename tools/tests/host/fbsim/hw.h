@@ -123,7 +123,11 @@ struct Hw {
         if (!on && before) { r(0xc7200) = 1u << 31 | 2u << 28 | 3; later(1000, [this] { r(0xc7200) = 0; }); }
         if ((r(0xc7204) & 4) && !on) fault("the backlight is enabled with the panel off");
     }
-    void sinkReset() { dpcd = m->dpcd; for (uint32_t a : { 0x100u, 0x101u, 0x102u, 0x107u, 0x108u, 0x115u, 0x170u, 0x202u, 0x203u, 0x204u, 0x2008u }) dpcd[a] = 0; dpcd[0x600] = 1; }
+    // a panel that takes its level from the PWM or over AUX, as DPCD 721 says. The firmware chose the PWM; without power it goes back to AUX, at full (issue 43)
+    bool forgets = false;
+    void ownLight(bool fw) { if (forgets) for (auto &x : { std::pair<uint32_t, uint8_t>{ 0x701, 0x05 }, { 0x702, 0x06 }, { 0x720, 1 }, { 0x721, fw ? 0 : 2 }, { 0x722, fw ? 0 : 0xff }, { 0x723, fw ? 0 : 0xff }, { 0x724, 16 } }) dpcd[x.first] = x.second; }
+    double glow() { return !(dpcd[0x720] & 1) || !(r(0xc7204) & 4) ? 0 : (dpcd[0x721] & 3) == 2 ? (dpcd[0x722] << 8 | dpcd[0x723]) / 65535. : !(r(0xc8250) >> 31) || !r(0xc8254) ? 0 : (double)r(0xc8258) / r(0xc8254); }
+    void sinkReset() { dpcd = m->dpcd; ownLight(false); for (uint32_t a : { 0x100u, 0x101u, 0x102u, 0x107u, 0x108u, 0x115u, 0x170u, 0x202u, 0x203u, 0x204u, 0x2008u }) dpcd[a] = 0; dpcd[0x600] = 1; }
     // does what the port sends and what the sink was told go together
     void train() {
         const uint32_t tp = r(0x60540); const unsigned pat = tp >> 8 & 7, n = m->lanes, told = dpcd[0x102] & 15;
@@ -288,7 +292,7 @@ struct Hw {
         for (auto &x : m->regs) { if (x.first == 1) lat[0] = x.second; else if (x.first == 2) lat[1] = x.second; else if (x.first == 3) sagv = x.second; else r(x.first) = x.second; }
         for (uint32_t o = 0; o < 0x200000; o += 4) if (r(o)) fw[o] = r(o);
         cfgWant[0] = r(cfg(pll(), 0)); cfgWant[1] = r(cfg(pll(), 1));
-        dpcd = m->dpcd; dpcd[0x600] = 1; lit = true; litAt = 0; cr = eq = true; frameAt = sim().ns; train();
+        dpcd = m->dpcd; ownLight(true); dpcd[0x600] = 1; lit = true; litAt = 0; cr = eq = true; frameAt = sim().ns; train();
     }
 };
 inline Hw &hw() { static Hw h; return h; }

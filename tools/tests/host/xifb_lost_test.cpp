@@ -115,5 +115,13 @@ int main() {
       XifbPipe12 q = p; xifbPipe12Save(g, q); g.r[0x7003c] = 0xb1034602; g.r[0x45270] = 0; g.log.clear(); ok(!xifbPipe12Restore(g, q) && g.log.empty(), "  nor is that saved");
       g.r[0x45270] = 0; q = {}; xifbPipe12Save(g, q); g.r[0x45270] = 5; g.log.clear(); ok(!xifbPipe12Restore(g, q) && g.log.empty(), "  a zero before the sleep is not given back"); }
     { Regs g = machine(); XifbScaler p = {}; g.r[0x68174] = 0x07800438; xifbScalerSave(g, p); g.r[0x68174] = 0; ok(!xifbScalerRestore(g, p) && g.log.empty(), "scaler off, the panel's own size: left alone"); }
+    // the panel's own brightness settings (issue 43): what the firmware left, forgotten with the power
+    { struct Sink { std::map<uint32_t, uint8_t> d; bool deaf = false; int puts = 0; bool get(uint32_t a, uint8_t *v) { if (deaf) return false; *v = d[a]; return true; } void put(uint32_t a, uint8_t v) { d[a] = v; puts++; } } k;
+      k.d = { { 0x720, 1 }, { 0x721, 0 }, { 0x722, 0 }, { 0x723, 0 }, { 0x724, 16 }, { 0x728, 0 } }; const auto was = k.d; XifbPnlBl p = {}; xifbPnlBlSave(k, p);
+      ok(p.valid == 0x3f && !xifbPnlBlRestore(k, p) && !k.puts, "a panel that keeps its brightness settings: not one write");
+      k.d[0x721] = 2; k.d[0x722] = k.d[0x723] = 0xff; ok(xifbPnlBlRestore(k, p) == 0x1c && k.d == was && k.puts == 3 && p.now[2] == 2, "  one that forgets them: those back, and only those");
+      k.d[0x721] = 2; xifbPnlBlSave(k, p); ok(p.v[2] == 0 && xifbPnlBlRestore(k, p) == 4 && k.d == was, "  what the firmware left is read once, not again after a sleep");
+      k.puts = 0; k.deaf = true; ok(!xifbPnlBlRestore(k, p) && !k.puts, "  a panel that does not answer: no write");
+      XifbPnlBl q = {}; xifbPnlBlSave(k, q); k.deaf = false; ok(!q.valid && !xifbPnlBlRestore(k, q) && !k.puts, "  nor is that saved"); }
     puts(bad ? "xifb_lost: FAILED" : "xifb_lost: ok"); return bad != 0;
 }

@@ -133,4 +133,25 @@ template <class H> static uint32_t xifbPipe12Restore(H &h, const XifbPipe12 &p) 
     }
     return lost;
 }
+
+// The panel's own brightness settings, which it forgets with its power (not a register of ours: DPCD, over the display cable): bits
+// and frequency of its dimming, who sets the level (0x721: 0 the PWM signal, 1 a fixed level, 2 the AUX channel, 3 both), the level,
+// the enable. A firmware that changes who sets it does so once, at the start of the machine; a panel that starts up otherwise then
+// ignores the PWM from the first time it is turned off (a Tiger Lake laptop stuck at full brightness, issue 43). i915 writes them
+// at every enable, for a panel whose brightness it drives this way (drm_edp_backlight_enable()).
+// What the firmware left is read once, before the panel is first turned off. A gives get(address, byte) and put(address, byte).
+static constexpr uint32_t kXifbPnlBl[] = { 0x724, 0x728, 0x721, 0x722, 0x723, 0x720 };
+struct XifbPnlBl { uint8_t v[XIFB_LOST_N(kXifbPnlBl)], now[XIFB_LOST_N(kXifbPnlBl)]; uint32_t valid; };   // valid: one bit each
+template <class A> static void xifbPnlBlSave(A &a, XifbPnlBl &p) {
+    for (unsigned i = 0; i < XIFB_LOST_N(kXifbPnlBl); i++) if (!(p.valid & (1u << i)) && a.get(kXifbPnlBl[i], &p.v[i])) p.valid |= 1u << i;
+}
+// bit i: setting i was not as the firmware left it (now[] is what was there). With the panel powered, before the backlight goes on
+template <class A> static uint32_t xifbPnlBlRestore(A &a, XifbPnlBl &p) {
+    uint32_t lost = 0;
+    for (unsigned i = 0; i < XIFB_LOST_N(kXifbPnlBl); i++) {
+        p.now[i] = p.v[i];
+        if ((p.valid & (1u << i)) && a.get(kXifbPnlBl[i], &p.now[i]) && p.now[i] != p.v[i]) { a.put(kXifbPnlBl[i], p.v[i]); lost |= 1u << i; }
+    }
+    return lost;
+}
 #endif

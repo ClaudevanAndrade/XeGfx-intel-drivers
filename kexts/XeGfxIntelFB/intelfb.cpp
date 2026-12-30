@@ -956,11 +956,17 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     static uint32_t pllCfg0(unsigned i) { return i ? 0x16428c : 0x164284; }
     static uint32_t pllCfg1(unsigned i) { return i ? 0x164290 : 0x164288; }
     // the link as the firmware set it up in the panel; only while no other GPU can have changed it
+    XifbPnlBl fPnlBl = {}; uint32_t fPnlBlN = 0;
     void panelRead() {
         static const uint16_t dp[11] = { 0x100, 0x101, 0x107, 0x108, 0x115, 0x103, 0x104, 0x105, 0x106, 0x002, 0x00e };
         for (unsigned i = 0; i < 11; i++) { fPnlDpcd[i] = 0; xifbDpcd(dp[i], &fPnlDpcd[i], false); }
         fPnlRev = 0; xifbDpcd(0x000, &fPnlRev, false);
         if (fMuxOn) { MuxAux a; xifbMuxSinkRead(a, fMuxSink); }
+        if (!fPanelCount && !fPnlBl.valid) {
+            MuxAux a; xifbPnlBlSave(a, fPnlBl); uint8_t c[2] = {}; a.get(0x701, &c[0]); a.get(0x702, &c[1]);
+            XIFBLOG("panel: brightness settings from the firmware: 721 %02x, level %02x%02x, enable %02x, 724 %02x, 728 %02x (caps %02x %02x)",
+                    fPnlBl.v[2], fPnlBl.v[3], fPnlBl.v[4], fPnlBl.v[5], fPnlBl.v[0], fPnlBl.v[1], c[0], c[1]);
+        }
     }
     // xifb_lost.h: what a sleep with the power cut takes from the panel's side, given back only where it differs. gRestore is
     // debug.xefb_restore: 1 power sequencer and PWM period, 2 the port's PHY, 4 the cursor, 8 display 12's bus credits and line time, 16 only says what else changed
@@ -1176,6 +1182,14 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
             wr(0xc7204, rd(0xc7204) | 4u); IOSleep(20); if (fBlDark) { BlAux a; fBlAux.shade(a); } else blAuxOn(s.blduty);
         } else {
             if ((gRestore & 1) && pwmReg()) lostSeq(xifbPwmRestore(lost, fSeqKept, fBlCtl));
+            if ((gRestore & 32) && fPanelSink) {
+                MuxAux a;
+                if (const uint32_t bl = xifbPnlBlRestore(a, fPnlBl)) {
+                    fPnlBlN++; XifbPnlBl p = fPnlBl; const uint32_t left = xifbPnlBlRestore(a, p);
+                    XIFBLOG("panel: it had forgotten its brightness settings (%02x: 721 %02x, level %02x%02x, enable %02x), given back: 721 %02x, enable %02x%s", bl,
+                            fPnlBl.now[2], fPnlBl.now[3], fPnlBl.now[4], fPnlBl.now[5], fPnlBl.v[2], fPnlBl.v[5], left ? ", but not all of it stayed" : "");
+                }
+            }
             if (!fBlDark) wr(fBlCtl + 8, s.blduty);
             wr(fBlCtl, s.blctl); wr(0xc7204, rd(0xc7204) | 4u);
         }
@@ -2266,12 +2280,31 @@ private:
         IOFree(r, rs);
         return min;
     }
+    // with xeintelfbaux; +2: turned on as 0.3.0 did, without the wait and the check; +4: 0x344 bit 7 always out
+    bool blSetupAux(IOPCIDevice *pci, int aux) {
+        BlAux a; uint32_t w = 30; vbtMinBrightness(pci, &w); fBlAux.wait = w < 30 ? 30 : w > 500 ? 500 : w; auxFlags((uint32_t)aux);
+        if (!fEdidLen || !fBlAux.probe(a, fEdid, fEdidLen)) return false;
+        uint32_t min = 0;
+        if (PE_parse_boot_argn("xeintelfbblmin", &min, sizeof min) && min <= 64) fBlAux.min = min * fBlAux.max / 255;
+        // a running PWM is what set the level so far
+        const uint32_t ctl = rd(XIFB_BL_CTL), period = rd(XIFB_BL_CTL + 4), duty = rd(XIFB_BL_CTL + 8); const bool pwm = ctl != ~0u && (ctl >> 31) && period && period != ~0u;
+        if (pwm && duty <= period) { fBlAux.level = (uint32_t)((uint64_t)duty * fBlAux.max / period); if (fBlAux.level < fBlAux.min) fBlAux.level = fBlAux.min; }
+        fBlPeriod = fBlAux.max; fBlMin = fBlAux.min;
+        const bool ok = blAuxOn(fBlAux.level);
+        note("XeFBBrightness", "%s over AUX%s%s: %u to %u, now %u (caps %02x %02x %02x %02x, VESA %02x %02x %02x, EDID %u nits); waiting for AppleBacklight (PNLF device)",
+             fBlAux.kind == XifbAuxBl::NITS ? "Intel nits" : "VESA level", ok ? "" : ", the panel refused some of it", pwm ? ", in place of the PWM" : "", fBlMin, fBlPeriod, fBlAux.level,
+             fBlAux.caps[0], fBlAux.caps[1], fBlAux.caps[2], fBlAux.caps[3], fBlAux.vesa[0], fBlAux.vesa[1], fBlAux.vesa[2], fBlAux.edid);
+        return true;
+    }
     // every generation this kext matches has this PWM (i915: cnp_pwm_funcs from Cannon Point on). What decides is what the
     // firmware left running, not the model: no PWM running means a panel dimmed another way, or no panel
     void blSetup(IOPCIDevice *pci) {
         int off = 0;
         if (PE_parse_boot_argn("-xeintelfbnobl", &off, sizeof off)) { note("XeFBBrightness", "off by boot-arg"); return; }
         if (!fR) return;
+        int aux = 0; PE_parse_boot_argn("xeintelfbaux", &aux, sizeof aux);
+        // +8: over AUX even though the firmware left a PWM running, for a panel that stops listening to it (issue 43)
+        if (aux > 0 && (aux & 9) == 9 && blSetupAux(pci, aux)) return;
         for (uint32_t b = XIFB_BL_CTL; b <= XIFB_BL_CTL + XIFB_BL_STEP; b += XIFB_BL_STEP) {
             const uint32_t ctl = rd(b), period = rd(b + 4);
             if (ctl == ~0u || !(ctl & (1u << 31)) || !period || period == ~0u) continue;
@@ -2285,21 +2318,9 @@ private:
             note("XeFBBrightness", "PWM %05x ready: period %u, duty %u; waiting for AppleBacklight (PNLF device)", b, period, rd(b + 8));
             return;
         }
-        // an OLED panel, most likely. Off unless xeintelfbaux=1: only seen working on one laptop, not on ours
-        int aux = 0; PE_parse_boot_argn("xeintelfbaux", &aux, sizeof aux);
-        // with it, +2: turned on as 0.3.0 did, without the wait and the check; +4: 0x344 bit 7 always out
-        BlAux a; const bool want = aux > 0 && (aux & 1);
-        if (want) { uint32_t w = 30; vbtMinBrightness(pci, &w); fBlAux.wait = w < 30 ? 30 : w > 500 ? 500 : w; auxFlags((uint32_t)aux); }
-        if (want && fEdidLen && fBlAux.probe(a, fEdid, fEdidLen)) {
-            uint32_t min = 0;
-            if (PE_parse_boot_argn("xeintelfbblmin", &min, sizeof min) && min <= 64) fBlAux.min = min * fBlAux.max / 255;
-            fBlPeriod = fBlAux.max; fBlMin = fBlAux.min;
-            const bool ok = blAuxOn(fBlAux.level);
-            note("XeFBBrightness", "%s over AUX%s: %u to %u, now %u (caps %02x %02x %02x %02x, VESA %02x %02x %02x, EDID %u nits); waiting for AppleBacklight (PNLF device)",
-                 fBlAux.kind == XifbAuxBl::NITS ? "Intel nits" : "VESA level", ok ? "" : ", the panel refused some of it", fBlMin, fBlPeriod, fBlAux.level,
-                 fBlAux.caps[0], fBlAux.caps[1], fBlAux.caps[2], fBlAux.caps[3], fBlAux.vesa[0], fBlAux.vesa[1], fBlAux.vesa[2], fBlAux.edid);
-            return;
-        }
+        // an OLED panel, most likely. Off unless xeintelfbaux=1: only seen working on two laptops, not on ours
+        const bool want = aux > 0 && (aux & 1);
+        if (want && !(aux & 8) && blSetupAux(pci, aux)) return;
         note("XeFBBrightness", "off: no PWM left running by the firmware (%08x, %08x)%s", rd(XIFB_BL_CTL), rd(XIFB_BL_CTL + XIFB_BL_STEP),
              want ? ", nor a level over AUX" : "; for an OLED panel try xeintelfbaux=1");
     }
@@ -2841,7 +2862,7 @@ XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
 int XeGfxIntelFramebuffer::gDownWaitMs = 2000;
 int XeGfxIntelFramebuffer::gScalerFix = 7;
 XifbWhy XeGfxIntelFramebuffer::gWhyNow;
-int XeGfxIntelFramebuffer::gRestore = 15;
+int XeGfxIntelFramebuffer::gRestore = 47;
 bool XeGfxIntelFramebuffer::gHidpiNative = false;
 int XeGfxIntelFramebuffer::gColSets, XeGfxIntelFramebuffer::gColFlags, XeGfxIntelFramebuffer::gColUs;
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_sets, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColSets, 0, "times the pipe's colour stages were set");
@@ -2850,7 +2871,7 @@ SYSCTL_INT(_debug, OID_AUTO, xefb_colour_us, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfx
 SYSCTL_INT(_debug, OID_AUTO, xefb_scaler_fix, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gScalerFix, 0,
            "display 13, at the next change of size: 1 underrun recovery off, 2 programmed pipe slots, 4 plane slots");
 SYSCTL_INT(_debug, OID_AUTO, xefb_restore, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gRestore, 0,
-           "after a sleep, give back what the display lost, and only that: 1 panel power sequencer and backlight period, 2 the port's PHY, 4 the cursor, 8 display 12's bus credits and line time; 16 says in the log what else changed (default 15; boot-arg xeintelfbrestore)");
+           "after a sleep, give back what the display lost, and only that: 1 panel power sequencer and backlight period, 2 the port's PHY, 4 the cursor, 8 display 12's bus credits and line time; 32 the panel's own brightness settings; 16 says in the log what else changed (default 47; boot-arg xeintelfbrestore)");
 SYSCTL_INT(_debug, OID_AUTO, xefb_down_wait_ms, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gDownWaitMs, 0,
            "longest wait, ms, for WindowServer to blank the display before the framebuffer powers down (0: no wait)");
 int XeGfxIntelFramebuffer::powerCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)

@@ -24,6 +24,7 @@ static unsigned cdclkKhz() {
     return (unsigned)((uint64_t)ref[2] * (G(0x46070) & 0xff) / div2[G(0x46000) >> 22 & 3]);
 }
 // Is there a picture on the panel, and the right one?
+static uint32_t asked = 0;                                               // the brightness macOS asked for, 0-65535
 static void picture(uint32_t w = 0, uint32_t h = 0, int hz = 0) {
     Hw &k = hw(); idle(80); const uint32_t f0 = k.frames;
     if (!k.lit) { fault("dark: the panel has no power"); return; }
@@ -70,8 +71,10 @@ static void picture(uint32_t w = 0, uint32_t h = 0, int hz = 0) {
     if (!(wm >> 31) || (wm & 0xfff) > hi - lo + 1) fault(str("plane 1's watermark %08x for %u blocks", wm, hi - lo + 1));
     const uint64_t rate = (uint64_t)M->pclk * (sc ? (uint64_t)sw * sh * 1000 / (M->w * M->h) : 1000) / 1000000;
     if (2ull * cdclkKhz() * 1001 / 1000 < rate) fault(str("CDCLK of %u kHz for %llu kHz of pixels", cdclkKhz(), (unsigned long long)rate));
-    if (!(G(0xc8250) >> 31) || !G(0xc8254) || !G(0xc8258)) fault(str("no light: PWM %08x, %u of %u", G(0xc8250), G(0xc8258), G(0xc8254)));
+    const bool aux = hw().forgets && (hw().dpcd[0x721] & 3) == 2;        // the panel does not look at the PWM
+    if (!aux && (!(G(0xc8250) >> 31) || !G(0xc8254) || !G(0xc8258))) fault(str("no light: PWM %08x, %u of %u", G(0xc8250), G(0xc8258), G(0xc8254)));
     if (!(G(0xc7204) & 4)) fault("no light: the panel's backlight is not enabled");
+    if (hw().forgets && asked) if (const double g = hw().glow(), w = 13 / 255. + asked / 65535. * 242 / 255; g < w - .01 || g > w + .01) fault(str("the panel shines at %.0f %%, %.0f %% was asked for (DPCD 721 %02x)", g * 100, w * 100, hw().dpcd[0x721]));
 }
 
 // everything set up, to see what a sleep changed. Not what counts, says or arms: status, counters, AUX, PSR, DC states, surfaces
@@ -98,6 +101,7 @@ static void same(const std::map<uint32_t, uint32_t> &a, const std::map<uint32_t,
         if ((o == 0x45444 || o == 0x45454) && y == (x | 2)) continue;    // the driver's own request beside the firmware's
         if (Hw::in(o, 0x68170, 0x68198) && !(G(0x68180) >> 31)) continue; // what a scaler that is off holds
         if ((o == 0x60800 || o == 0x60900) && !((x | y) >> 31)) continue; // self refresh, off before and after
+        if (cut && Hw::in(o, 0xc8250, 0xc825c) && hw().forgets && (hw().dpcd[0x721] & 3) == 2) continue;   // a PWM the panel does not look at
         if (cut && cutOnly.count(o) && !((x ^ y) & cutOnly.at(o))) continue;
         if (x != y) fault(str("%05x was %08x, is %08x after the sleep", o, x, y));
     }
@@ -124,7 +128,7 @@ static void boot() {
     uintptr_t hwCur = 0; fb->getAttribute(kIOHardwareCursorAttribute, &hwCur);
     void *vbl = nullptr; fb->registerForInterruptType(kIOFBVBLInterruptType, [](OSObject *, void *) {}, fb, nullptr, &vbl); if (vbl) fb->setInterruptState(vbl, 1);
     if (hwCur) { fb->setCursorImage((void *)1); fb->setCursorState(100, 100, true); }
-    fb->setAttribute(kIOWindowServerActiveAttribute, kIOWSAA_Accelerated); fb->setAttributeForConnection(0, XIFB_ATTR_BKLT, 40000);
+    fb->setAttribute(kIOWindowServerActiveAttribute, kIOWSAA_Accelerated); fb->setAttributeForConnection(0, XIFB_ATTR_BKLT, 40000); asked = 40000;
     idle(100); picture();
 }
 static bool flip(uint32_t off, uint32_t pitch, bool x = false) {
@@ -167,7 +171,7 @@ static void modes() {
 static void light() {
     step("brightness"); uintptr_t v = 0;
     for (uint32_t l : { 65535u, 30000u, 600u, 40000u }) {
-        fb->setAttributeForConnection(0, XIFB_ATTR_BKLT, l); fb->getAttribute(XIFB_ATTR_BKSV, &v);
+        fb->setAttributeForConnection(0, XIFB_ATTR_BKLT, l); fb->getAttribute(XIFB_ATTR_BKSV, &v); asked = l > 5000 ? l : 0; picture();
         if (v > l || (l > 5000 && v + 8 < l)) fault(str("the level is %u and reads back %lu", l, (unsigned long)v));
     }
     step("brightness, display asleep"); to(1); to(0); fb->getAttribute(XIFB_ATTR_BKSV, &v);
@@ -185,6 +189,7 @@ int main(int argc, char **argv) {
         else sim().args[a.substr(0, e)] = e == std::string::npos ? 1 : strtol(a.c_str() + e + 1, nullptr, 0);
     }
     hw().noLatency = opt["nolatency"];                                   // the power controller does not give the memory's latencies
+    hw().forgets = opt["forgets"];                                       // a panel that forgets who sets its brightness (issue 43)
     hw().noLock = opt["nolock"];                                         // a panel that never gets symbol lock once it was off (issue 46)
     boot(); mapped(0x10000000, 0x3000000); mapped(0x14000000, 0x3000000); step("in use"); use(); picture();
     step("a picture in X tiles"); { const bool took = flip(0x10000000, (M->w * 4 + 511) / 512 * 512, true); idle(40); if (took != (M->ver == 12)) fault(took ? "X tiles are taken on a display that cannot read them" : "X tiles are refused"); picture(); use(); picture(); }
