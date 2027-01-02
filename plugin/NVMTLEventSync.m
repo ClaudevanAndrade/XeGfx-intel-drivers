@@ -5,7 +5,6 @@
  */
 
 #include "nvmtl_schedule_policy.h"
-static unsigned nvmtl_xe_live_raw(void);   // NVMTLObjects.m
 
 @interface NVMTLQueueReservation : NSObject { @public __weak NVMTLCommandBuffer *buffer; } @end
 @implementation NVMTLQueueReservation @end
@@ -423,10 +422,10 @@ static int nvmtl_skip_empty_on(void) {
     // WindowServer wait for an app's write: whatever app hands its picture over from the scheduled callback (Unity's
     // CAMetalDrawable present, Electron's layers) showed what that surface held a few frames ago until the GPU was done.
     // Measured: "scheduled" 0.3 ms after the commit of a 770 ms frame. So every app there reports it once its surface
-    // writes have landed. WindowServer keeps its own rule, its swap waits in the kernel. Bit 1048576 in xe-live: off.
+    // writes have landed. WindowServer keeps its own rule, its swap waits in the kernel.
     static int own = -1;
     if (own < 0) own = nvmtl_vk_vendor() == 0x8086 && !(getprogname() && !strcmp(getprogname(), "WindowServer"));
-    const BOOL afterGpu = own && !(nvmtl_xe_live_raw() & 1048576);
+    const BOOL afterGpu = own;
     NVMTLTexture *drawable = _present ? (_present->_parent ?: _present) : nil;
     for (NVMTLTexture *s in part->surfaces) {
         if (s == drawable) continue;

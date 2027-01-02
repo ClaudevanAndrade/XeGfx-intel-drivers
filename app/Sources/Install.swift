@@ -217,7 +217,7 @@ struct DriverBox: View {
                     switch how {
                     case .adHoc: EmptyView()
                     case .appKey: Text(L("Será assinado com a chave deste Mac.", "It will be signed with this Mac's key.")).font(.callout).foregroundStyle(.secondary)
-                    case .refused: warn(L("O AMFI deste Mac recusaria o driver, e a tela poderia ficar preta. É preciso o AMFIPass, ou o AMFI desligado.", "This Mac's AMFI would refuse the driver, and the screen could stay black. AMFIPass, or AMFI turned off, is needed."))
+                    case .refused: warn(L("O AMFI deste Mac recusaria o driver, e a tela poderia ficar preta. O AMFIPass sozinho não basta. Há duas saídas: assinar com a chave deste Mac, em “Assinatura do driver, com o AMFI ligado”, ou desligar o AMFI com amfi_get_out_of_my_way=1.", "This Mac's AMFI would refuse the driver, and the screen could stay black. AMFIPass alone is not enough. There are two ways: sign with this Mac's key, in “Driver signature, with AMFI on”, or turn AMFI off with amfi_get_out_of_my_way=1."))
                     case .own(let n):
                         HStack {
                             warn(L("Este Mac só aceita assinatura própria (\(n)). O botão de instalar só acende depois que você escolher o script que assina.", "This Mac accepts only its own signature (\(n)). The install button stays off until you choose the script that signs."))

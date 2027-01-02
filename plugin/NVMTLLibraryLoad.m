@@ -2113,6 +2113,7 @@ NSData *nvmtl_translate_with_fc_cached(NSString *ll, NSString *stage, NSString *
     return result;
 }
 
+enum { NVMTL_REFLECT_NOMEM = -1000 };   // not a refusal: the next call may work
 static int nvmtl_reflect_air(NVMTLFunction *function, NSString *ll, NSString *stage,
                              uint8_t **j, size_t *jn, char *e, size_t elen)
 {
@@ -2124,7 +2125,7 @@ static int nvmtl_reflect_air(NVMTLFunction *function, NSString *ll, NSString *st
         uint32_t *idx = packed.mutableBytes, *sz = idx ? idx + capacity : NULL;
         const uint8_t **pay = sz ? (const uint8_t **)(sz + capacity) : NULL;
         uint8_t (*bytes)[16] = pay ? (uint8_t (*)[16])(pay + capacity) : NULL; size_t n = 0, dropped = 0;
-        if (!packed) { snprintf(e, elen, "function constant reflection allocation failed"); return -1; }
+        if (!packed) { snprintf(e, elen, "function constant reflection allocation failed"); return NVMTL_REFLECT_NOMEM; }
         for (NSString *k in fc) {
             NSArray *a = fc[k];
             if (![k isKindOfClass:[NSString class]] ||
@@ -2163,6 +2164,8 @@ static NSData *nvmtl_reflect_air_cached(NVMTLFunction *function, NSString *ll, N
     if (useCache) {
         NSData *mem = [nvmtl_memo() objectForKey:memoKey];
         if (mem) { ++gRfHit; nvmtl_cache_touch(path); return mem; }
+        NSString *known = nvmtl_translate_failure_for(memoKey);
+        if (known) { snprintf(e, elen, "%s", known.UTF8String); return nil; }
         NSData *hit = nvmtl_cache_read(path);
         id obj = hit.length ? [NSJSONSerialization JSONObjectWithData:hit options:0 error:NULL] : nil;
         if ([obj isKindOfClass:[NSDictionary class]] && [(NSDictionary *)obj count]) {
@@ -2173,9 +2176,23 @@ static NSData *nvmtl_reflect_air_cached(NVMTLFunction *function, NSString *ll, N
             return hit;
         }
     }
+    // One reflection per key at a time, and a refusal is kept: VideoToolbox makes its function again on every transfer and from
+    // several threads, and each of them read the whole module by itself, up to a second of CPU (issue 23).
+    const BOOL own = useCache && nvmtl_flight_begin(memoKey);
+    if (useCache && !own) {
+        NSData *mem = [nvmtl_memo() objectForKey:memoKey];
+        if (mem) { ++gRfHit; return mem; }
+        NSString *known = nvmtl_translate_failure_for(memoKey);
+        if (known) { snprintf(e, elen, "%s", known.UTF8String); return nil; }
+    }
     unsigned long mn = ++gRfMiss;
     uint8_t *j = NULL; size_t jn = 0;
-    if (nvmtl_reflect_air(function, ll, stage, &j, &jn, e, elen) != 0) return nil;
+    const int rc = nvmtl_reflect_air(function, ll, stage, &j, &jn, e, elen);
+    if (rc != 0) {
+        if (useCache && rc != NVMTL_REFLECT_NOMEM) nvmtl_translate_failure_note(memoKey, @(e) ?: @"reflection refused");
+        if (own) nvmtl_flight_end(memoKey);
+        return nil;
+    }
     NSData *d = [NSData dataWithBytes:j length:jn];
     if (xlate_free) xlate_free(j, jn);
     id obj = d.length ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
@@ -2184,6 +2201,7 @@ static NSData *nvmtl_reflect_air_cached(NVMTLFunction *function, NSString *ll, N
         nvmtl_cache_io(^{ if (nvmtl_cache_write(file, stored) == 0) gRfStored++; });
     }
     if (useCache && [obj isKindOfClass:[NSDictionary class]] && [(NSDictionary *)obj count]) [nvmtl_memo() setObject:d forKey:memoKey cost:d.length];
+    if (own) nvmtl_flight_end(memoKey);
     if (!(mn & (mn - 1))) nvlog("refl cache: miss %s %zu B %.2f ms [%lu hit, %lu miss, %lu stored]", function ? function->_fname.UTF8String : "?",
                                 jn, (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6, (unsigned long)gRfHit, mn, (unsigned long)gRfStored);
     return d;

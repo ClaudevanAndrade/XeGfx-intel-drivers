@@ -1,4 +1,5 @@
 #include <sys/sysctl.h>
+#include "xg_env.h"
 /*
  * NullMoth NVIDIA driver for macOS
  * Copyright (c) 2026 NullMoth Systems.
@@ -46,23 +47,23 @@ static void nvtrace_emit(const char *fmt, ...) __attribute__((format(printf, 1, 
 // Guard the call site: converting NSString arguments on every draw is expensive
 // even when the trace writer immediately returns without emitting anything.
 #define nvtrace(...) do { if (nvmtl_trace_on()) nvtrace_emit(__VA_ARGS__); } while (0)
-static unsigned nvmtl_xe_live_mask_r(int raw);
+int nvmtl_xe_on(void);
 static void nvmtl_xe_live_tick(void);
 static _Atomic int gXeLiveLazy;   // <wtl/> xe-live is looked at only when a command buffer is made
 static NVMTLTexture *nvmtl_self_snap(NVMTLTexture *root, BOOL make);
 static void nvmtl_mip_fill(NVMTLTexture *t, const void *bytes, size_t row, MTLRegion region, NSUInteger level, BOOL wide);   // <wtl/>
-// xe-live bit 256 (every process) or NVMTL_NO_SELF_SNAP=1 (this process): no pre-pass copy, no barrier for a self-sampled target
+// NVMTL_NO_SELF_SNAP=1 (this process): no pre-pass copy, no barrier for a self-sampled target
 static int nvmtl_self_snap_off(void) {
     static int env = -1; if (env < 0) { const char *e = getenv("NVMTL_NO_SELF_SNAP"); env = e && e[0] == '1'; }
-    return env || (nvmtl_xe_live_mask_r(1) & 256);
+    return env;
 }
-// <wtl> xe-live bit 67108864 (WindowServer, on by default) or NVMTL_SELF_LIVE=1 (this process): a pass that samples its own target
+// <wtl> WindowServer (unless xe-live says 0) or NVMTL_SELF_LIVE=1 (this process): a pass that samples its own target
 // reads the target itself from the first draw, behind the per-draw barrier, as it already does after a texture barrier. The copy
 // is of the whole target: on leaving full screen it was 3 or 4 copies of the 1920x1080 display a request, ~0.65 ms each, for
 // draws that cover less than a tenth of it.
 static int nvmtl_self_live_on(void) {
     static int env = -1, ws; if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_SELF_LIVE"); env = e && e[0] == '1'; }
-    return env || (ws && (nvmtl_xe_live_mask_r(1) & 67108864u));
+    return env || (ws && nvmtl_xe_on());
 }
 // </wtl>
 // A private lock, not @synchronized on the object: the object is the app's (a command buffer, an encoder), and an app that
@@ -161,10 +162,10 @@ static unsigned nvmtl_conf_forget_inherited(void)
           for (char *kv = dup ? strtok_r(dup, ";", &save) : NULL; kv; kv = strtok_r(NULL, ";", &save)) {
               char *eq = strchr(kv, '='); if (!eq) continue; *eq = 0;
               const char *now = getenv(kv);
-              if (now && !strcmp(now, eq + 1)) { unsetenv(kv); forgot++; }
+              if (now && !strcmp(now, eq + 1)) { xg_unsetenv(kv); forgot++; }
           }
           free(dup); }
-      unsetenv("NVMTL_CONF_SET"); }
+      xg_unsetenv("NVMTL_CONF_SET"); }
     return forgot;
 }
 static void nvmtl_conf_read_file(unsigned forgot)
@@ -197,7 +198,7 @@ static void nvmtl_conf_read_file(unsigned forgot)
         bool ours = false;
         for (unsigned i = 0; i < nFromFile; i++) if (!strcmp(fromFile[i], key)) { ours = true; break; }
         if (getenv(key) && !ours) continue;
-        if (setenv(key, val, 1) == 0) { if (mine) nvmtl_conf_note_mine(key);
+        if (xg_setenv(key, val, 1) == 0) { if (mine) nvmtl_conf_note_mine(key);
             if (ours) { nvlog("conf: %s=%s (a later line of the file replaces an earlier one)", key, val); continue; }
             took++;
             if (nFromFile < 64 && strlen(key) < sizeof fromFile[0]) strcpy(fromFile[nFromFile++], key); }
@@ -210,7 +211,7 @@ static void nvmtl_conf_read_file(unsigned forgot)
         int k = snprintf(recbuf + recn, sizeof recbuf - recn, "%s%s=%s", recn ? ";" : "", fromFile[i], v);
         if (k > 0 && (size_t)k < sizeof recbuf - recn) recn += (size_t)k; else { recbuf[recn] = 0; break; }
     }
-    if (recn) setenv("NVMTL_CONF_SET", recbuf, 1);
+    if (recn) xg_setenv("NVMTL_CONF_SET", recbuf, 1);
     if (took || forgot) nvlog("conf: %u knob(s) read from /Library/GPUBundles/nvmtl-xe/nvrm610.conf, %u inherited conf knob(s) forgotten first (the environment still wins)", took, forgot);
 }
 // Which profile keys the user set: in this process's kept environment before the conf file was read (bit i = knob i),
@@ -291,13 +292,13 @@ static void nvmtl_conf_settle(void)
             [[NSFileManager defaultManager] createDirectoryAtPath:@(spv) withIntermediateDirectories:YES
                                                        attributes:@{ NSFilePosixPermissions: @0700 } error:nil];
             chmod(root, 0700); chmod(air, 0700); chmod(spv, 0700);
-            if (access(air, W_OK) == 0 && setenv("NVMTL_AIRCACHE", air, 1) == 0) {
+            if (access(air, W_OK) == 0 && xg_setenv("NVMTL_AIRCACHE", air, 1) == 0) {
                 size_t n = strlen(rec);
                 if (n + strlen(air) + 18 < sizeof rec) snprintf(rec + n, sizeof rec - n, "%sNVMTL_AIRCACHE=%s", n ? ";" : "", air);
             } else air[0] = 0;
         }
     }
-    if (rec[0]) setenv("NVMTL_CONF_SET", rec, 1);
+    if (rec[0]) xg_setenv("NVMTL_CONF_SET", rec, 1);
     g_app_profile = p;
     nvlog("profile: %s (%s): %u setting(s) applied, %u left as the user set them%s; shader cache %s", me, bid, set, kept,
           p->shader_from ? "; one kernel edit armed" : "", air[0] ? air : (getenv("NVMTL_AIRCACHE") ?: "shared"));
@@ -1293,43 +1294,10 @@ void nvmtl_vk_buffer_retire(nvk_buffer *b);
 static inline void nvmtl_scr_touch(NVMTLCommandBuffer *cb, NVMTLTexture *r, uint8_t why) {
     if (cb && cb->_c.scr_tid && !cb->_c.scr_hold && r->_surf && IOSurfaceGetID(r->_surf) == cb->_c.scr_tid) { if (!cb->_c.scr_bad) cb->_c.scr_bad = why; nvmtl_vk_scr_drop(&cb->_c); } }
 // </wtl>
-// <wtl> xe-live's second number, 16 (diagnosis, off by default): which large surfaces WindowServer draws and reads, through how many textures,
-// and which of them the kernel shows on the panel. One line per surface in use every 5 s, in the system log.
-static void nvmtl_surf_diag(IOSurfaceRef surf, const void *root, unsigned kind) {
-    static int ws = -1; if (ws < 0) ws = getprogname() && !strcmp(getprogname(), "WindowServer");
-    if (!ws || !surf || !(nvmtl_xe_live2_raw() & 16) || (uint64_t)IOSurfaceGetWidth(surf) * IOSurfaceGetHeight(surf) < 1024u * 600u) return;
-    static struct { uint32_t sid, n[NVMTL_SD_KINDS], textures; const void *last[4]; } e[32]; static uint64_t since; static unsigned total;
-    static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
-    const uint32_t sid = IOSurfaceGetID(surf); const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    char out[2048]; size_t at = 0; BOOL first = NO;
-    os_unfair_lock_lock(&lk);
-    unsigned k = 0; while (k < 32 && e[k].sid && e[k].sid != sid) k++;
-    if (k < 32) {
-        first = !e[k].sid; e[k].sid = sid; e[k].n[kind]++;
-        unsigned q = 0; while (q < 4 && e[k].last[q] != root) q++;
-        if (q == 4) e[k].last[e[k].textures++ & 3] = root;   // a different texture object than the last four
-    }
-    if (now - since > 5000000000ull) {
-        if (since) for (unsigned i = 0; i < 32 && e[i].sid && at < sizeof out - 160; i++)
-            at += (size_t)snprintf(out + at, sizeof out - at, "%ssurface %u panel %d: wraps %u, passes %u (+%u through a view), reads %u, textures %u", at ? "\n" : "",
-                                   e[i].sid, nvmtl_vk_surface_panel_tile(e[i].sid, 0), e[i].n[0], e[i].n[1], e[i].n[2], e[i].n[3], e[i].textures);
-        memset(e, 0, sizeof e); since = now;
-    }
-    const BOOL tell = first && total < 60; if (tell) total++;
-    os_unfair_lock_unlock(&lk);
-    if (tell) {
-        CFDictionaryRef v = IOSurfaceCopyAllValues(surf);
-        nvlog_raw("surf-diag new %u: %zux%zu pitch %zu fmt %08x use %d %.600s", sid, IOSurfaceGetWidth(surf), IOSurfaceGetHeight(surf), IOSurfaceGetBytesPerRow(surf),
-                  (unsigned)IOSurfaceGetPixelFormat(surf), (int)IOSurfaceGetUseCount(surf), v ? [[(__bridge id)v description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String : "-");
-        if (v) CFRelease(v);
-    }
-    if (at) for (char *p = out, *q; p; p = q) { q = strchr(p, '\n'); if (q) *q++ = 0; nvlog_raw("surf-diag %s", p); }
-}
-// </wtl>
-// <wtl> The panel's own surfaces in X tiles (xe-live's second number, 8; off by default). The GPU writes a composited pixel into the linear
+// <wtl> The panel's own surfaces in X tiles, where the display is one that shows them so (display 12: the kernel says). The GPU writes a composited pixel into the linear
 // surface in 0.79 ns and into X tiles in 0.20 to 0.37, and the display scans out both. WindowServer keeps one texture per panel surface, so the
 // pages are put in the other layout once, in place, and the texture changes image; XeGfxAccel is told, and flips that surface as tiled from then
-// on. Turning the bit off puts each surface back in rows at its next pass.
+// on. A 0 in xe-live puts each surface back in rows at its next pass.
 // NVMTL_SCREEN_X in one process, for the bench: 1 every eligible surface is tiled from its first wrap, 2 tiled at a pass, 3 turned at every one.
 #define NVMTL_TILE_MAX 16
 static uint32_t gTiledSid[NVMTL_TILE_MAX]; static os_unfair_lock gTiledLock = OS_UNFAIR_LOCK_INIT;
@@ -1365,7 +1333,7 @@ static int nvmtl_tile_born(IOSurfaceRef surf, uint32_t w, uint32_t h, uint32_t b
 static void nvmtl_tile_turn(NVMTLTexture *r) {
     const int env = nvmtl_tile_env(); if (!env && !nvmtl_tile_ws()) return;
     if (env == 1 || !r->_surf || !r->_hostImg || r->_parent) return;
-    const BOOL want = env == 3 ? !r->_tiledX : env == 2 || (nvmtl_xe_live2_raw() & 8);
+    const BOOL want = env == 3 ? !r->_tiledX : env == 2 || nvmtl_xe_on();
     if (want == r->_tiledX) return;
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now < r->_tileNext) return;
     const uint32_t sid = IOSurfaceGetID(r->_surf); const size_t row = IOSurfaceGetBytesPerRow(r->_surf); nvk_image *i = &r->_i;
@@ -1589,7 +1557,6 @@ static void nvmtl_surface_in_for_cb(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
     nvmtl_scr_touch(cb, r, 2);   // <wtl/>
-    if (r->_surf && !cb->_c.scr_hold) nvmtl_surf_diag(r->_surf, (__bridge const void *)r, NVMTL_SD_READ);   // <wtl/>
     if (cb && r->_surf && [cb->_surfOverwrites containsObject:r]) return;
     nvmtl_rw_note(cb, r);   // <wtl/>
     if (cb && r->_surf) cb->_sawSurf = YES;   // <wtl/>
@@ -4971,12 +4938,6 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
 - (void)setFragmentTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { NVPROF(NVP2_BIND);
     NVMTLTexture *nt = (NVMTLTexture *)t;
     if (!nt) { nvlog("setFragmentTexture: nil at index %lu", (unsigned long)i); return; }
-    { static unsigned left; static int armed; const unsigned m = nvmtl_xe_live_mask_r(1);
-      if (!(m & 128)) armed = 0; else if (!armed) { armed = 1; left = 400; }
-      if ((m & 128) && left && _target && getprogname() && !strcmp(getprogname(), "WindowServer")) { left--;
-          NVMTLTexture *r = nt->_parent ?: nt;
-          nvlog_raw("xe-pass ftex %lu: tgt %ux%u <- %ux%u fmt %lu (parent fmt %lu, vk %u) surf %u view %d mips %u", (unsigned long)i, [(_target->_parent ?: _target) nvi]->w,
-                [(_target->_parent ?: _target) nvi]->h, [r nvi]->w, [r nvi]->h, (unsigned long)nt->_fmt, (unsigned long)r->_fmt, [nt nvi]->fmt, r->_surf ? (unsigned)IOSurfaceGetID(r->_surf) : 0u, nt->_parent != nil, nt->_mips); } }
     nvmtl_retain_resource(_cb, nt);
     nvmtl_surface_cpu_dump(nt->_parent ? nt->_parent : nt);
     if (i < NVMTL_SNAPSLOTS) _scrSlots[i >> 6] &= ~(1ull << (i & 63));   // <wtl/>
@@ -5025,26 +4986,6 @@ bound:   // <wtl/>
     }
     }
 }
-- (void)nvmtlXePassDraw:(NSUInteger)n {
-    // xe-live bit 128: the pipeline and blend of each WindowServer draw, to follow the software cursor's save and restore
-    static unsigned left; static int armed; const unsigned m = nvmtl_xe_live_mask_r(1);
-    if (!(m & 128)) { armed = 0; return; } if (!armed) { armed = 1; left = 400; }
-    if (!left || !_target || !getprogname() || strcmp(getprogname(), "WindowServer")) return; left--;
-    NVMTLTexture *t = _target->_parent ?: _target;
-    nvlog_raw("xe-pass draw tgt %ux%u surf %u n %lu fs %s blend %s", [t nvi]->w, [t nvi]->h, t->_surf ? (unsigned)IOSurfaceGetID(t->_surf) : 0u,
-          (unsigned long)n, _ps ? _ps->_fname.UTF8String : "-", _ps ? _ps->_blend.UTF8String : "-");
-    // bit 4096 adds the first floats of vertex buffers 0-2 and fragment buffers 0-1 as the CPU sees them at encode time (I-119)
-    if (!(m & 4096) || n > 48) return;
-    for (int set = 0; set < 2; set++) for (int i = 0; i < (set ? 2 : 3); i++) {
-        NVMTLBuffer *b = set ? _fbufAt[i] : _vbufAt[i]; const NSUInteger off = set ? _fbufOff[i] : _vbufOff[i];
-        const unsigned char *c = b ? (const unsigned char *)[b contents] : NULL;
-        if (!c || off >= b->_b.size) continue;
-        const size_t nf = MIN((size_t)24, (b->_b.size - off) / 4); const float *f = (const float *)(c + off);
-        char line[600]; int k = snprintf(line, sizeof line, "xe-pass  %s%d +%lu:", set ? "fb" : "vb", i, (unsigned long)off);
-        for (size_t j = 0; j < nf && k < (int)sizeof line - 16; j++) k += snprintf(line + k, sizeof line - k, " %.4g", f[j]);
-        nvlog_raw("%s", line);
-    }
-}
 // <wtl> What this draw is made of, for the count of repeated passes (nvmtl_dup.h); nothing is recorded unless a profile asked for it.
 - (void)nvmtlDupDraw:(NSUInteger)count start:(NSUInteger)start index:(NVMTLBuffer *)ib offset:(NSUInteger)off is32:(BOOL)is32 base:(NSInteger)base instances:(NSUInteger)inst {
     nvmtl_dup_rec *r = nvmtl_dup_add(&_cb->_c, NVMTL_DUP_DRAW); if (!r) return;
@@ -5074,7 +5015,6 @@ bound:   // <wtl/>
          instanceCount:(NSUInteger)instances baseInstance:(NSUInteger)baseInstance { NVPROF(NVP2_DRAW);
     if (!_begun) { nvlog("encoder: draw with no pipeline set"); return; }
     if (nvmtl_dup_on()) [self nvmtlDupDraw:count start:start index:nil offset:0 is32:NO base:0 instances:instances];   // <wtl/>
-    [self nvmtlXePassDraw:count];
     if (![self nvmtlBindSamplerPipeline]) return;
     nvtrace("DRAW type %u | vs %s | fs %s | blend %s", (unsigned)type, _ps ? _ps->_vname.UTF8String : "-", _ps ? _ps->_fname.UTF8String : "-", _ps ? _ps->_blend.UTF8String : "-");
     if (nvmtl_trace_on()) { char bufs_[600]; nvmtl_vk_trace_buffers(&_cb->_c, bufs_, sizeof bufs_); nvtrace("  BUFS%s", bufs_); }
@@ -5275,10 +5215,6 @@ bound:   // <wtl/>
 - (void)setScissorRects:(const MTLScissorRect *)r count:(NSUInteger)n { NVPROF(NVP2_BIND); if (r && n) [self setScissorRect:r[0]]; }
 - (void)setScissorRect:(MTLScissorRect)r { NVPROF(NVP2_BIND);
     nvtrace("SC %lu %lu %lu %lu", (unsigned long)r.x, (unsigned long)r.y, (unsigned long)r.width, (unsigned long)r.height);
-    { static unsigned left; static int armed; const unsigned m = nvmtl_xe_live_mask_r(1);
-      if (!(m & 128)) armed = 0; else if (!armed) { armed = 1; left = 400; }
-      if ((m & 128) && left && getprogname() && !strcmp(getprogname(), "WindowServer")) { left--;
-          nvlog_raw("xe-pass scissor %lu %lu %lu %lu", (unsigned long)r.x, (unsigned long)r.y, (unsigned long)r.width, (unsigned long)r.height); } }
     _sc[0] = (uint32_t)r.x; _sc[1] = (uint32_t)r.y; _sc[2] = (uint32_t)r.width; _sc[3] = (uint32_t)r.height; _hasSC = YES;
     if (!_begun) return;
     nvmtl_vk_cmd_set_scissor(&_cb->_c, (int32_t)r.x, (int32_t)r.y, (uint32_t)r.width, (uint32_t)r.height);
@@ -5528,7 +5464,6 @@ static uint8_t nvmtl_cov_pipeline(NVMTLRenderPipelineState *p) {
                   indexBuffer:(id<MTLBuffer>)ib indexBufferOffset:(NSUInteger)off
                 instanceCount:(NSUInteger)instances baseVertex:(NSInteger)baseVertex baseInstance:(NSUInteger)baseInstance { NVPROF(NVP2_DRAW);
     if (!_begun) { nvlog("drawIndexedPrimitives with no pipeline set"); return; }
-    [self nvmtlXePassDraw:count];
     NVMTLBuffer *b = (NVMTLBuffer *)ib;
     if (!b) { nvlog("drawIndexedPrimitives with no index buffer"); return; }
     if (nvmtl_dup_on()) [self nvmtlDupDraw:count start:0 index:b offset:off is32:it == MTLIndexTypeUInt32 base:baseVertex instances:instances];   // <wtl/>
@@ -6747,7 +6682,6 @@ static void nvmtl_enc78_census(void) {
 void nvmtl_vk_cmd_barrier_c2c(nvk_cmdbuf *c);
 @interface NVMTLCommandBuffer () { @public NVMTLBuffer *_e78Ring; size_t _e78RingOff; } @end
 @interface NVMTLCommandBuffer () { @public unsigned _xeKinds; } @end
-@interface NVMTLCommandBuffer () { @public __unsafe_unretained NVMTLTexture *_xePrevT; } @end
 @interface NVMTLCommandBuffer () { @public BOOL _g79Owed, _g79C2C; NSMutableArray *_g79Sig, *_g79Promised; } @end
 enum { NVMTL_G79_DUPIDX = 32, NVMTL_G79_DUPMAX = 64 };
 @interface NVMTLCommandBuffer () { @public __unsafe_unretained NVMTLBuffer *_g79BRing[NVMTL_G79_DUPIDX]; size_t _g79BOff[NVMTL_G79_DUPIDX];
@@ -8178,38 +8112,6 @@ destinationBytesPerImage:(NSUInteger)img options:(MTLBlitOption)opt { NVPROF(NVP
     _nEnc++;
     e->_cb = self; e->_target = (NVMTLTexture *)d.colorAttachments[0].texture;
     if (e->_target) nvmtl_tile_turn(e->_target->_parent ?: e->_target);   // <wtl/>
-    // I-119 probe, xe-live bit 2048 with /tmp/nvmtl-dump-request: when a WindowServer pass on a display surface follows
-    // a pass on a small private target (the backdrop blur cache), dump that target as the earlier passes left it.
-    { static unsigned seq; const unsigned m = nvmtl_xe_live_mask_r(1);
-      if (!(m & 2048)) seq = 0;
-      else if (e->_target && getprogname() && !strcmp(getprogname(), "WindowServer")) {
-        NVMTLTexture *p = _xePrevT, *r = e->_target->_parent ?: e->_target;
-        if (p && !p->_surf && r->_surf && [p nvi]->bpp == 4 && [p nvi]->w <= 1024 && [p nvi]->h <= 512 && seq < 60
-            && access(NVMTL_DEVTMP("/tmp/nvmtl-dump-request"), F_OK) == 0) {
-            nvk_image *pi = [p nvi]; const uint32_t w = pi->w, h = pi->h;
-            const unsigned n = seq++, sid = (unsigned)IOSurfaceGetID(r->_surf);
-            __block nvk_buffer hb = {0};
-            if (!nvmtl_vk_buffer_create((size_t)w * h * 4, 1, &hb) && hb.map
-                && !nvmtl_vk_cmd_copy_image_to_buffer_layer(&_c, pi, 0, 0, w, h, &hb, 0, w * 4, 0)) {
-                [self addCompletedHandler:^(id<MTLCommandBuffer> b) {
-                    char f[96]; const char *fm = NVMTL_DEVTMP("/tmp/nvmtl-blur-%d-%03u-s%u-%ux%u.bgra"); snprintf(f, sizeof f, fm, (int)getpid(), n, sid, w, h);
-                    int fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                    if (fd >= 0) { (void)!write(fd, hb.map, (size_t)w * h * 4); close(fd); }
-                    nvmtl_vk_buffer_destroy(&hb); }];
-            } else if (hb.buf) nvmtl_vk_buffer_destroy(&hb);
-        }
-      }
-      if (e->_target) _xePrevT = e->_target->_parent ?: e->_target; }
-    // I-119 cursor square: bit 128 in xe-live logs WindowServer's render passes (400 lines each time it is set).
-    { static unsigned left; static int armed; const unsigned m = nvmtl_xe_live_mask_r(1);
-      if (!(m & 128)) armed = 0; else if (!armed) { armed = 1; left = 400; }
-      if ((m & 128) && left && e->_target && getprogname() && !strcmp(getprogname(), "WindowServer")) { left--;
-          NVMTLTexture *r = e->_target->_parent ?: e->_target;
-          nvlog_raw("xe-pass %ux%u surf %u load %lu store %lu clear %.2f/%.2f/%.2f/%.2f fmt %lu view %d", [r nvi]->w, [r nvi]->h,
-                r->_surf ? (unsigned)IOSurfaceGetID(r->_surf) : 0u, (unsigned long)d.colorAttachments[0].loadAction,
-                (unsigned long)d.colorAttachments[0].storeAction, d.colorAttachments[0].clearColor.red, d.colorAttachments[0].clearColor.green,
-                d.colorAttachments[0].clearColor.blue, d.colorAttachments[0].clearColor.alpha, (unsigned long)e->_target.pixelFormat,
-                e->_target->_parent != nil); } }
     if (e->_target) nvmtl_surface_cpu_dump(e->_target->_parent ?: e->_target);   // the final display surface is never sampled
     _c.scr_tsurf = 0;   // <wtl/>
     if (_c.at_on) { NVMTLTexture *w = e->_target ? (e->_target->_parent ?: e->_target) : nil; if (!w || !w->_surf || IOSurfaceGetID(w->_surf) != _c.scr_tid) nvmtl_vk_scr_leave(&_c); }   // <wtl/>
@@ -8228,7 +8130,6 @@ destinationBytesPerImage:(NSUInteger)img options:(MTLBlitOption)opt { NVPROF(NVP
             (unsigned long)d.colorAttachments[0].storeAction, d.colorAttachments[0].clearColor.red, d.colorAttachments[0].clearColor.green,
             d.colorAttachments[0].clearColor.blue, d.colorAttachments[0].clearColor.alpha, d.depthAttachment.texture != nil);
         if (sr->_surf) {
-            nvmtl_surf_diag(sr->_surf, (__bridge const void *)sr, e->_target->_parent ? NVMTL_SD_PASS_VIEW : NVMTL_SD_PASS);   // <wtl/>
             {   // <wtl> the surface this encoder draws into, and whether this command buffer wrote it before (nvmtl_scr_*)
                 const uint32_t sid = IOSurfaceGetID(sr->_surf); BOOL had = NO;
                 for (NVMTLTexture *x in _surfDirty) if (x->_surf && IOSurfaceGetID(x->_surf) == sid) { had = YES; break; }
@@ -8411,38 +8312,27 @@ static void nvmtl_late_present(void) {
     if (ws && !nvmtl_ws_kernel_waits()) [self waitUntilCompleted]; else [self waitUntilScheduled];
     return self.status != MTLCommandBufferStatusError;
 }
-// I-119 bisect: WindowServer waits for the command buffers whose encoder kinds match the mask in this file (1 blit,
-// 2 compute, 4 render, 8 every one; 16 applies it to other processes, 32 to them only), re-read while it runs, so a
-// wait can be toggled without restarting WindowServer.
-// <wtl> Without the file the nine switches below are on; with it, its number is the whole mask, so a 0 turns all of
-// them off. A process that may not look at the file (sandbox) gets none: there a 0 in it could not be honoured.
-// 8192 covered layers, 16384 colour compression, 33554432 linear stand-in, 67108864 own target read live,
-// 32768 (never in the default) two copies of a Managed buffer again, as on NVIDIA.
-// Every bit of the mask is taken. A second number in the file ("1979736576 1") holds what is read once when WindowServer starts:
-// 1 one CPU mapping per Mesa slab, 2 no generic CoreAnimation shaders (off by default); 4, re-read like the first number: the screen
-// painted in a tiled image (nvmtl_scr_*, off by default); 8, likewise: the panel surfaces themselves
-// in X tiles (nvmtl_tile_turn); 16, likewise: nvmtl_surf_diag; 32, for the other processes: one CPU mapping per
-// batch buffer again there (they have one per slab unless it is set); 64, everywhere: the old way for fences and reset statistics;
-// 128, for the other processes, read when each starts: small tables that grow, and system Metal libraries mapped (nvmtl_small_start, off by default);
-// 256, likewise: what a shader declares but cannot use costs nothing (nvmtl_live_reads, off by default); 512 for WindowServer and 1024 for the other
-// processes, read when each starts: the GuC low latency hint (nvmtl_vk.c, off by default); 32768, re-read like the first number: WindowServer waits for
-// the windows it reads, not the apps that drew them (xg_readerwait.h); 262144: with 32768, for how long depends on the display's rate (both on without the file);
-// 524288, for the other processes, read when each starts: an app's window drawn over what it held goes through a tiled image where that pays (xg_apptile.h, off by default);
-// 1048576, likewise: they count such windows and say so in the system log. A file without it means 0; no file means 1.
-// 2097152, 4194304 and 8388608, everywhere, re-read like the first number: descriptor sets taken two at a time, not 32 (nvmtl_vk.c); the clock
-// that says when to read this file again is read once per command buffer, not at every bind and draw; a finished command buffer is freed without
-// the lock that a submit holds. 16777216, likewise: a shader's own samplers are bound once, not at every draw
-// (nvmtl_bind_embedded). 134217728, for WindowServer, off by default: a queue of its that asked for no GPU priority works one band above the apps (nvmtlBand).
-// 268435456, for WindowServer, re-read, off by default: CoreAnimation's wait for the GPU in the middle of a frame is skipped (nvmtl_ca_periodic). 536870912, for
-// the other processes, likewise: a command buffer that touches no surface does not hold the app at commit (nvmtl_bare_nowait).
-// 512 constant tables read as one block; read when the process starts, so it needs a restart to change (WindowServer survives a logout).
-// 2097152 surface textures kept 1.5 s for the next wrap (NVMTLDevice.m), 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
-#define NVMTL_XE_LIVE_DEFAULT (512u | 8192u | 16384u | 2097152u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)
-// The second number without the file: one CPU mapping per slab, WindowServer waits for the windows it reads (32768, 262144) instead of the apps, and the five cuts of CPU per frame (2097152 to 33554432).
-#define NVMTL_XE_LIVE2_DEFAULT (1u | 32768u | 262144u | 2097152u | 4194304u | 8388608u | 16777216u | 33554432u)
+// <wtl> /Library/GPUBundles/nvmtl-xe/xe-live, re-read while a process runs. Without it, or with no number in it, everything that makes the
+// desktop cheaper is on. A first number of 0 turns all of it off, for a screen that looks wrong: covered layers, colour compression, the
+// stand-in for a linear target, a pass that reads its own target live, constant tables as one block, textures and memory shared or kept, the
+// panel and the windows of apps drawn in tiles, copies by a kernel, light barriers, the low latency hint, small tables, WindowServer waiting
+// for a window instead of the app that drew it, the cuts of CPU per frame. Any other first number leaves it on (up to 0.3.1 each had a bit of its own,
+// and a file from then still works). A process that may not look at the file (sandbox) gets none: there a 0 in it could not be honoured.
+// What is left to choose, off by default, are bits of the second number ("1 1073741824"):
+// 268435456, for WindowServer, re-read: CoreAnimation's wait for the GPU in the middle of a frame is skipped (nvmtl_ca_periodic).
+// 536870912, for the other processes, re-read: a command buffer that touches no surface does not hold the app at commit (nvmtl_bare_nowait).
+// 1073741824, for the other processes, read when each starts: low-latency encoding sessions, refused by macOS, on our encoder (video/vt/xelowlat.c).
+// For measuring only: 131072 of the second number, the time of each pass of WindowServer (nvmtl_pt_live), and 4194304 of the first, the CPU profile.
+#define NVMTL_XE_LIVE_MEASURE 4194304u
+#define NVMTL_XE_LIVE2_CHOICE (131072u | 268435456u | 536870912u | 1073741824u)
+// got: how many numbers the file gave. *a: 1 on, 0 off, and the measuring bit; *b: the choices
+static void nvmtl_xe_live_rule(int got, unsigned *a, unsigned *b) {
+    const int off = got >= 1 && *a == 0;
+    *b = off || got < 2 ? 0 : *b & NVMTL_XE_LIVE2_CHOICE;
+    *a = off ? 0 : 1u | (got >= 1 ? *a & NVMTL_XE_LIVE_MEASURE : 0);
+}
 // </wtl>
-static _Atomic unsigned gXeLive2;   // <wtl> the second number as it is now, for the switches that may change while WindowServer runs (4)
-static _Atomic unsigned gXeLive;   // <wtl> the first number
+static _Atomic unsigned gXeLive, gXeLive2;   // <wtl> what nvmtl_xe_live_rule makes of the file as it is now
 static void nvmtl_xe_live_tick(void) {
     static _Atomic uint64_t checked; static int64_t mt = -1; unsigned m2 = 0;
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -8450,36 +8340,36 @@ static void nvmtl_xe_live_tick(void) {
         atomic_store(&checked, now);
         struct stat st; unsigned m = 0; int fresh = 1;
         if (stat("/Library/GPUBundles/nvmtl-xe/xe-live", &st) == 0) {
-            // the time in ns, and a file caught empty between a shell's truncate and its write is read again next time, once
+            // the time in ns, and a file caught empty between a shell's truncate and its write is read again next time, once.
+            // A file with no number in it is as good as none: the defaults (issue 45). A 0 turns everything off.
             static int empty; const int64_t at = (int64_t)st.st_mtimespec.tv_sec * 1000000000ll + st.st_mtimespec.tv_nsec;
             if (at == mt) fresh = 0;
             else { int got = 0; FILE *f = fopen("/Library/GPUBundles/nvmtl-xe/xe-live", "r");
-                   if (f) { got = fscanf(f, "%u %u", &m, &m2); if (got < 1) m = 0; if (got < 2) m2 = 0; fclose(f); }
-                   if (f && got < 1 && !empty) { empty = 1; fresh = 0; } else { empty = 0; mt = at; } }
-        } else { if (errno == ENOENT) { m = NVMTL_XE_LIVE_DEFAULT; m2 = NVMTL_XE_LIVE2_DEFAULT; } mt = -1; }
+                   if (f) { got = fscanf(f, "%u %u", &m, &m2); fclose(f); nvmtl_xe_live_rule(got, &m, &m2); }
+                   if (f && got < 1 && !empty) { empty = 1; fresh = mt == -1; } else { empty = 0; mt = at; } }
+        } else { if (errno == ENOENT) nvmtl_xe_live_rule(0, &m, &m2); mt = -1; }
         if (fresh) atomic_store(&gXeLive2, m2);   // <wtl/>
-        if (fresh && m != atomic_exchange(&gXeLive, m)) nvlog("xe-live wait mask %u", m);
+        if (fresh && m != atomic_exchange(&gXeLive, m)) nvlog("xe-live: %s", m ? "on" : "all off");
         // <wtl> after the numbers: a thread that sees it set finds them read
         static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_LIVE_LAZY"); env = e && *e ? e[0] == '1' : -1; }
-        atomic_store(&gXeLiveLazy, env >= 0 ? env : (atomic_load(&gXeLive2) & 4194304u) != 0);
+        atomic_store(&gXeLiveLazy, env >= 0 ? env : (atomic_load(&gXeLive) & 1u) != 0);
     }
 }
-static unsigned nvmtl_xe_live_mask_r(int raw) {
+static unsigned nvmtl_xe_live_now(void) {
     if (!atomic_load_explicit(&gXeLiveLazy, memory_order_acquire)) nvmtl_xe_live_tick();   // </wtl>
-    const unsigned m = atomic_load(&gXeLive);
-    if (raw) return m;
-    static int ws = -1; if (ws < 0) ws = getprogname() && !strcmp(getprogname(), "WindowServer");
-    if (ws ? (m & 32) : !(m & 48)) return 0;
-    return m;
+    return atomic_load(&gXeLive);
 }
-static unsigned nvmtl_xe_live_raw(void) { return nvmtl_xe_live_mask_r(1); }
-unsigned nvmtl_xe_live2_raw(void) { (void)nvmtl_xe_live_mask_r(1); return atomic_load(&gXeLive2); }   // <wtl/>
-unsigned nvmtl_xe_live_bits(void) { return nvmtl_xe_live_mask_r(1); }
-unsigned nvmtl_xe_live_second(void) {
-    unsigned a = 0, b = 0; FILE *f = fopen("/Library/GPUBundles/nvmtl-xe/xe-live", "r"); if (!f) return errno == ENOENT ? NVMTL_XE_LIVE2_DEFAULT : 0;   // no file: the default
-    if (fscanf(f, "%u %u", &a, &b) != 2) b = 0;
-    fclose(f); return b;
+int nvmtl_xe_on(void) { return (nvmtl_xe_live_now() & 1u) != 0; }
+int nvmtl_xe_measure(void) { return (nvmtl_xe_live_now() & NVMTL_XE_LIVE_MEASURE) != 0; }
+unsigned nvmtl_xe_opt(void) { (void)nvmtl_xe_live_now(); return atomic_load(&gXeLive2); }   // <wtl/>
+// the same from the file itself, for what a process reads once: another thread may be in the middle of nvmtl_xe_live_tick
+static unsigned nvmtl_xe_live_file(unsigned *choice) {
+    unsigned a = 0, b = 0; *choice = 0; FILE *f = fopen("/Library/GPUBundles/nvmtl-xe/xe-live", "r"); int got = 0;
+    if (f) { got = fscanf(f, "%u %u", &a, &b); fclose(f); } else if (errno != ENOENT) return 0;
+    nvmtl_xe_live_rule(got, &a, &b); *choice = b; return a;
 }
+int nvmtl_xe_on_start(void) { unsigned b; return (nvmtl_xe_live_file(&b) & 1u) != 0; }
+unsigned nvmtl_xe_opt_start(void) { unsigned b; (void)nvmtl_xe_live_file(&b); return b; }
 // The pre-pass copy of each target that was sampled inside its own pass, made the first time that happens.
 static NVMTLTexture *nvmtl_self_snap(NVMTLTexture *root, BOOL make) {
     static NSMapTable *map; static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
@@ -8496,27 +8386,12 @@ static NVMTLTexture *nvmtl_self_snap(NVMTLTexture *root, BOOL make) {
     os_unfair_lock_lock(&lk); if (![map objectForKey:root]) [map setObject:snap forKey:root]; os_unfair_lock_unlock(&lk);
     return snap;
 }
-static unsigned nvmtl_xe_live_mask(void) { return nvmtl_xe_live_mask_r(0); }
 // I-119: on ANV an app's render pass or IOSurface write could still be running when WindowServer composited the
-// surface, which showed as horizontal bands; apps on Intel now wait for those at commit (bit 64 in xe-live turns it off).
+// surface, which showed as horizontal bands; apps on Intel now wait for those at commit.
 static int nvmtl_xe_app_wait(void) {
     static int on = -1;
     if (on < 0) on = nvmtl_vk_vendor() == 0x8086 && !(getprogname() && !strcmp(getprogname(), "WindowServer"));
     return on;
-}
-// I-119 probe (xe-live bit 1024): a panel copy (debug.xeaccel_iop_ok) between a WindowServer render commit and its GPU
-// completion means the kernel may have copied a frame the GPU was still drawing.
-static void nvmtl_xe_race_watch(NVMTLCommandBuffer *cb) {
-    static int ws = -1; if (ws < 0) ws = getprogname() && !strcmp(getprogname(), "WindowServer");
-    if (!ws || !(cb->_xeKinds & 4) || !(nvmtl_xe_live_raw() & 1024)) return;
-    int64_t c0 = 0; size_t l = sizeof c0;
-    if (sysctlbyname("debug.xeaccel_iop_ok", &c0, &l, NULL, 0)) return;
-    [cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
-        static _Atomic unsigned long total, raced; int64_t c1 = 0; size_t l1 = sizeof c1;
-        if (sysctlbyname("debug.xeaccel_iop_ok", &c1, &l1, NULL, 0)) return;
-        const unsigned long r = atomic_fetch_add(&raced, c1 != c0) + (c1 != c0), t = atomic_fetch_add(&total, 1) + 1;
-        if (t % 100 == 0) nvlog_raw("xe-race %lu/%lu render CBs saw a panel copy before they finished (mask %u)", r, t, nvmtl_xe_live_raw());
-    }];
 }
 // WindowServer reads some of the surfaces it has just drawn: a window or screen capture is IOSurfaceLock + memcpy right
 // after the commit (SkyLight's do_finish_and_clear_capture_state), and the login window shows such captures during its
@@ -8557,7 +8432,7 @@ static BOOL nvmtl_ws_read_back(NVMTLCommandBuffer *cb) {
         if ([ids containsObject:sid]) continue;   // once per command buffer
         [ids addObject:sid];
         if (!nvmtl_ws_panel_surface(t->_surf)) wait = YES;
-        else if (!(nvmtl_xe_live_raw() & 131072)) nvmtl_vk_surface_panel_wait(sid.unsignedIntValue);   // bit 131072 in xe-live: off, for an A/B
+        else nvmtl_vk_surface_panel_wait(sid.unsignedIntValue);
     }
     return wait;
 }
@@ -8566,7 +8441,7 @@ static BOOL nvmtl_ws_read_back(NVMTLCommandBuffer *cb) {
 // not wait. NVMTL_BARE_NOWAIT=0|1 for one process. Counted either way.
 static BOOL nvmtl_bare_nowait(void) {
     static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_BARE_NOWAIT"); env = e && (*e == '0' || *e == '1') ? *e - '0' : -1; }
-    return env >= 0 ? env : (nvmtl_xe_live2_raw() & 536870912u) != 0;
+    return env >= 0 ? env : (nvmtl_xe_opt() & 536870912u) != 0;
 }
 static _Atomic unsigned long long gCommits, gBare, gBareNs;
 static void nvmtl_bare_count(uint64_t ns) {
@@ -8599,14 +8474,13 @@ static void nvmtl_ca_periodic_count(uint64_t ns) {
 - (void)commit { NVPROF(NVP2_COMMIT);
     BOOL surf = _surfDirty.count > 0;
     if (!surf) for (NVMTLSubmissionPart *p in _parts) if ([p isKindOfClass:[NVMTLSubmissionPart class]] && p->surfaces.count) { surf = YES; break; }
-    nvmtl_xe_race_watch(self);
     if (nvmtl_cbt_on() && !_cbtCommit) _cbtCommit = nvmtl_cbt_now();
     const BOOL readBack = nvmtl_ws_read_back(self);   // before the submit: completion clears the parts
-    const BOOL bare = !surf && !_sawSurf && !_present && !_presentations.count && nvmtl_xe_app_wait() && !nvmtl_xe_live_mask();   // <wtl/>
+    const BOOL bare = !surf && !_sawSurf && !_present && !_presentations.count && nvmtl_xe_app_wait();   // <wtl/>
     if (nvmtl_xe_app_wait()) atomic_fetch_add(&gCommits, 1);   // <wtl/>
     nvmtl_rw_wait(self); const BOOL left = nvmtl_rw_leave(self);   // <wtl> WindowServer may wait for this app's window instead (xg_readerwait.h) </wtl>
     [self nvmtlSubmitWithEvents];
-    if (readBack && !(nvmtl_xe_live_raw() & 65536)) {   // bit 65536 in xe-live: off, for an A/B
+    if (readBack) {
         // bounded like the kernel's own wait: a command buffer that waits for an event of a later commit must not hold
         // WindowServer
         NSDate *until = [NSDate dateWithTimeIntervalSinceNow:.1];
@@ -8614,11 +8488,10 @@ static void nvmtl_ca_periodic_count(uint64_t ns) {
         while (!_completionReady && [_completionCondition waitUntilDate:until]) {}
         [_completionCondition unlock];
     }
-    { const unsigned m = nvmtl_xe_live_mask();
-      if ((m && ((m & 8) || (_xeKinds & m))) || (nvmtl_xe_app_wait() && !left && !(nvmtl_xe_live_raw() & 64) && (surf || (_xeKinds & 4))))
+    if (nvmtl_xe_app_wait() && !left && (surf || (_xeKinds & 4)))
           { if (!bare) [self nvmtlWaitExecuted];   // <wtl>
             else if (nvmtl_bare_nowait()) nvmtl_bare_count(0);
-            else { const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); [self nvmtlWaitExecuted]; nvmtl_bare_count(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0); } } }   // </wtl> not waitUntilCompleted: an app may hold a lock around commit that its own handler takes (Roblox, issue 33)
+            else { const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); [self nvmtlWaitExecuted]; nvmtl_bare_count(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0); } }   // </wtl> not waitUntilCompleted: an app may hold a lock around commit that its own handler takes (Roblox, issue 33)
     // NVMTL_DEBUG_WAIT_EACH=1: every command buffer is waited for and its completion traced, so a GPU hang is pinned to
     // the command buffer (and the debug groups traced before it) that never finished. A diagnostic: it serialises the app.
     static int each = -1; if (each < 0) { const char *e = getenv("NVMTL_DEBUG_WAIT_EACH"); each = e && e[0] == '1'; }
@@ -8677,7 +8550,7 @@ static void nvmtl_ca_periodic_count(uint64_t ns) {
 // taken for nothing, and a submit holds it: WindowServer's main thread waited here, about 1 ms a frame in one profile. One that was enqueued and dropped still does.
 static int nvmtl_free_quiet(void) {
     static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_FREE_QUIET"); env = e && *e ? e[0] == '1' : -1; }
-    return env >= 0 ? env : (nvmtl_xe_live2_raw() & 8388608u) != 0;
+    return env >= 0 ? env : nvmtl_xe_on();
 }
 // </wtl>
 - (void)dealloc {
@@ -8713,7 +8586,7 @@ static int nvmtl_free_quiet(void) {
     // <wtl> the frame above ours is only looked at when we were called from QuartzCore, whose functions keep rbp
     static int ws = -1; if (ws < 0) ws = nvmtl_vk_vendor() == 0x8086 && ((getprogname() && !strcmp(getprogname(), "WindowServer")) || nvmtl_finish_env() >= 0);
     const BOOL periodic = ws && nvmtl_ca_code(__builtin_return_address(0)) && nvmtl_ca_periodic(__builtin_return_address(1));
-    if (periodic && (nvmtl_finish_env() >= 0 ? nvmtl_finish_env() : (nvmtl_xe_live2_raw() & 268435456u) != 0)) { nvmtl_ca_periodic_count(0); return; }
+    if (periodic && (nvmtl_finish_env() >= 0 ? nvmtl_finish_env() : (nvmtl_xe_opt() & 268435456u) != 0)) { nvmtl_ca_periodic_count(0); return; }
     const uint64_t per0 = periodic ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;   // </wtl>
     const uint64_t cbt0 = nvmtl_cbt_on() ? nvmtl_cbt_now() : 0;
     _nWait++; [_completionCondition lock];
@@ -8742,27 +8615,15 @@ static int nvmtl_free_quiet(void) {
 // Priorities, as in Apple's IOAcceleratorFamily2 and Intel driver: a queue takes 0, 1, 2, 4 or 5 in the foreground (1 by
 // default) and 2 or 3 in the background, and IGAccelCommandQueue::setPriority turns them into these GuC bands. The kernel
 // uses the background one only while the task lacks the "foreground" GPU privilege (PRIO_DARWIN_BG does not take it away),
-// which a plugin cannot ask about, so it is kept and reported, not applied. Bit 262144 in xe-live: off.
+// which a plugin cannot ask about, so it is kept and reported, not applied.
 - (NSUInteger)getGPUPriority { const unsigned p = atomic_load(&_gpuPri); return p ? p - 1 : 1; }
 - (NSUInteger)getBackgroundGPUPriority { const unsigned p = atomic_load(&_bgPri); return p ? p - 1 : 2; }
 - (int)nvmtlBand {
     static const int band[6] = { 0, 2, 3, 3, 1, 0 };
     const unsigned p = atomic_load(&_gpuPri);
-    const unsigned live = nvmtl_xe_live_raw();
-    nvmtl_vk_preemption_points(!(live & 524288));   // bit 524288 in xe-live: off, for an A/B
-    nvmtl_vk_large_batches((nvmtl_xe_live2_raw() & 33554432u) != 0);   // the second number of xe-live, 33554432: on
-    int b = !p || (live & 262144) ? 2 : band[p - 1];
-    // <wtl> WindowServer asks for the top band on some queues only. What it submits on the others alone in a frame waits its turn among the
-    // apps, and the desktop with it. 134217728 in the second number of xe-live: those go one band above the apps. NVMTL_NORMAL_BAND=1: this process
-    static int ws = -1, env; if (ws < 0) { const char *e = getenv("NVMTL_NORMAL_BAND"); env = e && e[0] == '1'; ws = getprogname() && !strcmp(getprogname(), "WindowServer"); }
-    if (!ws && !env) return b;
-    static _Atomic unsigned long long n[4], quiet, all; static _Atomic unsigned said;
-    atomic_fetch_add(&n[b], 1); if (!p) atomic_fetch_add(&quiet, 1);
-    const unsigned long long k = atomic_fetch_add(&all, 1) + 1;
-    if (!atomic_exchange(&_bandSaid, YES) && atomic_fetch_add(&said, 1) < 32) nvlog_raw("queue priorities: \"%s\" asked for %d: band %d", self.label.UTF8String ?: "", (int)p - 1, b);
-    if (k % 4096 == 0) nvlog_raw("queue priorities: %llu submits in band 0, %llu in 1, %llu in 2, %llu in 3; %llu from queues that asked for none%s", atomic_load(&n[0]), atomic_load(&n[1]),
-        atomic_load(&n[2]), atomic_load(&n[3]), atomic_load(&quiet), (nvmtl_xe_live2_raw() & 134217728u) || env ? " (band 2 goes to 1)" : "");
-    return b == 2 && !(live & 262144) && (env || (nvmtl_xe_live2_raw() & 134217728u)) ? 1 : b;
+    nvmtl_vk_preemption_points(1);
+    nvmtl_vk_large_batches(nvmtl_xe_on());
+    return p ? band[p - 1] : 2;
 }
 - (void)setSubmissionQueue:(id)q { static int said; if (!said++) nvlog("setSubmissionQueue: %s ignored - this backend has no submission queue (said once)", q ? "a queue" : "nil"); }
 - (BOOL)setGPUPriority:(NSUInteger)priority {

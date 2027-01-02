@@ -1,0 +1,31 @@
+<!doctype html><meta charset="utf-8"><title>WebGL2: gl_PointCoord com muitas entradas</title>
+<!-- O caso do webgl-pontos.m para abrir em qualquer navegador: n entradas vec4 + gl_PointCoord. Antes das duas correcoes do Mesa (28/12/2026), 16 derrubava o processo de GPU e 20 dava a cor errada. -->
+<style>body{font:16px -apple-system,sans-serif;margin:32px;background:#fff;color:#222}td,th{padding:6px 16px;text-align:left;border-bottom:1px solid #ddd}.ok{color:#17803d}.ruim{color:#c00;font-weight:600}canvas{width:32px;height:32px}</style>
+<h2 id="fim">Testando…</h2><p id="gpu"></p><table id="t"><tr><th>Entradas<th>Cor lida<th>Cor certa<th>Resultado</table>
+<script>
+let falhas = 0;
+function linha(n) {
+  const l = document.getElementById('t').insertRow(); for (let i = 0; i < 4; i++) l.insertCell(); l.cells[0].textContent = n; return l;
+}
+function diz(l, ok, txt) { if (!ok) falhas++; l.cells[3].textContent = txt; l.cells[3].className = ok ? 'ok' : 'ruim'; }
+function caso(n) {
+  const l = linha(n), cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const g = cv.getContext('webgl2'); if (!g) { diz(l, false, 'sem WebGL2'); return; }
+  let caiu = false; cv.addEventListener('webglcontextlost', () => { if (!caiu) { caiu = true; diz(l, false, 'a parte gráfica caiu'); fim(); } });
+  if (n === 4) { const e = g.getExtension('WEBGL_debug_renderer_info'); document.getElementById('gpu').textContent = e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : ''; }
+  let a = '#version 300 es\nin float x;', f = '#version 300 es\nprecision highp float;out vec4 o;', b = '', s = '0.', soma = 0;
+  for (let i = 0; i < n; i++) { a += `out vec4 v${i};`; f += `in vec4 v${i};`; b += `v${i}=vec4(x+${i}.);`; s += `+v${i}.x`; soma += 1 + i; }
+  a += `void main(){gl_Position=vec4(0,0,0,1);gl_PointSize=64.;${b}}`; f += `void main(){o=vec4(gl_PointCoord,(${s})/1000.,1);}`;
+  const p = g.createProgram();
+  for (const [t, q] of [[g.VERTEX_SHADER, a], [g.FRAGMENT_SHADER, f]]) { const h = g.createShader(t); g.shaderSource(h, q); g.compileShader(h); g.attachShader(p, h); }
+  g.bindAttribLocation(p, 0, 'x'); g.linkProgram(p);
+  if (!g.getProgramParameter(p, g.LINK_STATUS)) { if (!g.isContextLost()) diz(l, false, 'não ligou: ' + g.getProgramInfoLog(p)); return; }
+  g.useProgram(p); g.vertexAttrib1f(0, 1); g.drawArrays(g.POINTS, 0, 1);
+  const r = new Uint8Array(4), c = [193, 126, Math.round(soma * 0.255), 255]; g.readPixels(80, 64, 1, 1, g.RGBA, g.UNSIGNED_BYTE, r);
+  l.cells[1].textContent = Array.from(r).join(', '); l.cells[2].textContent = c.join(', ');
+  if (g.isContextLost()) return;
+  diz(l, c.every((v, i) => Math.abs(v - r[i]) <= 1), c.every((v, i) => Math.abs(v - r[i]) <= 1) ? 'certo' : 'cor errada');
+}
+function fim() { const h = document.getElementById('fim'); h.textContent = falhas ? `${falhas} caso(s) com erro` : 'Tudo certo'; h.className = falhas ? 'ruim' : 'ok'; }
+const L = [4, 15, 16, 20, 28]; (function vai() { if (L.length) { caso(L.shift()); setTimeout(vai, 600); } else setTimeout(fim, 2500); })();
+</script>

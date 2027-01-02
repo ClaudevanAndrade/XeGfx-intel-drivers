@@ -111,6 +111,8 @@ int shmem_sg_alloc_table(struct drm_i915_private *i915, struct sg_table *st,
 	int ret;
 	/* <wtl> */
 	const bool stretch = READ_ONCE(xg_vm_stretch) != 0;
+	struct xg_vm_seg seg[16];	/* taken from the object, not in the table yet: from seg_at to seg_n */
+	int seg_at = 0, seg_n = 0;
 	unsigned long long xt;
 	/* </wtl> */
 
@@ -158,11 +160,18 @@ int shmem_sg_alloc_table(struct drm_i915_private *i915, struct sg_table *st,
 
 		do {
 			cond_resched();
-			if (stretch) {	/* <wtl> what is left of the run in one visit; never more than a segment holds */
-				struct page *page = xg_vm_obj_stretch(mapping, i, min_t(unsigned long, page_count - i,
-				    max_segment >> PAGE_SHIFT), &nr_pages);
-
-				folio = page ? page_folio(page) : ERR_PTR(-EINVAL);
+			if (stretch) {	/* <wtl> what is left of the chunk in one visit; no stretch longer than a segment.
+					 * Only an empty list is filled, so when that fails every page taken is in the table */
+				if (seg_at == seg_n) {
+					seg_at = 0;
+					seg_n = xg_vm_obj_stretches(mapping, i, page_count - i, max_segment >> PAGE_SHIFT,
+					    seg, ARRAY_SIZE(seg));
+				}
+				if (seg_n != 0) {
+					folio = page_folio(seg[seg_at].m);
+					nr_pages = seg[seg_at++].n;
+				} else
+					folio = ERR_PTR(-EINVAL);
 			} else		/* </wtl> */
 				folio = shmem_read_folio_gfp(mapping, i, gfp);
 			if (!IS_ERR(folio))

@@ -1,6 +1,7 @@
 // xeh264dec.c: H.264 on the Intel video engine through Vulkan Video (see xeh264dec.h).
 // Picture management from NullMoth's vendor/nvenc/src/dec.c (mickys/nvenc, MIT, video/third_party/LICENSE.nvenc).
 #include "xeh264dec.h"
+#include "../../plugin/xg_env.h"
 #include "xehost.h"
 #include <dlfcn.h>
 #include <stdio.h>
@@ -75,10 +76,10 @@ static int vk_open(XeVk *v, unsigned maxW, unsigned maxH)
     const char *dbg = getenv("ANV_DEBUG");
     if (!dbg || !strstr(dbg, "video-decode")) {
         char b[256]; snprintf(b, sizeof b, "%s%svideo-decode", dbg ? dbg : "", dbg && *dbg ? "," : "");
-        setenv("ANV_DEBUG", b, 1);
+        xg_setenv("ANV_DEBUG", b, 1);
     }
     // the XeGfx ANV (the Metal plugin sets the same in the processes it starts Vulkan in; VTDecoderXPCService has none)
-    if (!getenv("VK_ICD_FILENAMES") && !getenv("VK_DRIVER_FILES")) setenv("VK_ICD_FILENAMES", "/Library/GPUBundles/nvmtl-xe/intel_icd.json", 1);
+    if (!getenv("VK_ICD_FILENAMES") && !getenv("VK_DRIVER_FILES")) xg_setenv("VK_ICD_FILENAMES", "/Library/GPUBundles/nvmtl-xe/intel_icd.json", 1);
     const char *lp = getenv("XEVIDEO_VULKAN") ? getenv("XEVIDEO_VULKAN") : "/Library/GPUBundles/nvmtl-xe/libvulkan.dylib";
     if (!(v->lib = dlopen(lp, RTLD_NOW | RTLD_LOCAL))) { XERR("%s", dlerror()); return -1; }
     v->gipa = (PFN_vkGetInstanceProcAddr)dlsym(v->lib, "vkGetInstanceProcAddr");

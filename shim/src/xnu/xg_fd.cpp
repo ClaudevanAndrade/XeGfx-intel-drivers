@@ -22,6 +22,7 @@
 #include <IOKit/IOLocks.h>
 #include <libkern/OSAtomic.h>
 #include "xg_fd.h"
+#include "xg_i915.h"
 #include "xg_td.h"
 
 /* XNU's struct selinfo is opaque to kexts; a zeroed one is valid, selrecord sets it up on first use */
@@ -85,6 +86,8 @@ xg_fd_ioctl_note(int inst, unsigned long cmd, int error)
 {
 	if (error == 0 || error == EINTR || error == EAGAIN || error == ETIME || error == ERESTART)
 		return (error);
+	if (error == EIO)
+		xg_revive_kick();
 	if ((cmd & 0xff) == 0x69 || xg_fd_note_budget(proc_selfpid()))
 		xg_printf("xegfx: ioctl 0x%lx (nr 0x%lx) inst %d pid %d -> errno %d\n", cmd, cmd & 0xff, inst,
 		    proc_selfpid(), error);

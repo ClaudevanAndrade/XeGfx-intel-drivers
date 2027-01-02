@@ -16,6 +16,7 @@
 #define NVMTL_GAME_PRIORITY_H
 
 #include <stdio.h>
+#include "xg_env.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -55,11 +56,11 @@ static inline struct nvmtl_game_priority nvmtl_game_priority_decide(const char *
 static inline void nvmtl_game_priority_apply(const struct nvmtl_game_priority *p)
 {
     if (!p->apply) return;
-    if (p->interleave_high) setenv("NVRM_TSG_Q0_HIGH", "1", 0);
+    if (p->interleave_high) xg_setenv("NVRM_TSG_Q0_HIGH", "1", 0);
     if (p->timeslice_us) {
         char b[24];
         snprintf(b, sizeof b, "%lu", p->timeslice_us);
-        setenv("NVRM_TSG_TIMESLICE_US", b, 0);
+        xg_setenv("NVRM_TSG_TIMESLICE_US", b, 0);
     }
 }
 
@@ -111,11 +112,11 @@ static inline struct nvmtl_bg_priority nvmtl_bg_priority_decide(const char *sw, 
 static inline void nvmtl_bg_priority_apply(const struct nvmtl_bg_priority *p)
 {
     if (!p->apply) return;
-    if (p->interleave_low) setenv("NVRM_TSG_Q0_HIGH", "0", 0);   /* 0 = interleave LOW in the NVK knob */
+    if (p->interleave_low) xg_setenv("NVRM_TSG_Q0_HIGH", "0", 0);   /* 0 = interleave LOW in the NVK knob */
     if (p->timeslice_us) {
         char b[24];
         snprintf(b, sizeof b, "%lu", p->timeslice_us);
-        setenv("NVRM_TSG_TIMESLICE_US", b, 0);
+        xg_setenv("NVRM_TSG_TIMESLICE_US", b, 0);
     }
 }
 

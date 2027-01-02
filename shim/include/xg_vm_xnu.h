@@ -21,6 +21,8 @@ typedef struct xg_vm_xmem *xg_vm_xmem_t;
 /* wired, physically contiguous RAM below physmask (its low zero bits give the alignment) */
 xg_vm_xmem_t xg_vm_x_alloc(unsigned long long size, unsigned long long physmask, int cache, void **kva,
     unsigned long long *pa);
+/* n wired pages in a row in the kernel's addresses only; pa[] gets the place of each */
+xg_vm_xmem_t xg_vm_x_alloc_loose(unsigned int n, void **kva, unsigned long long *pa);
 /* kernel mapping of a physical range (device memory or RAM) */
 xg_vm_xmem_t xg_vm_x_map_phys(unsigned long long pa, unsigned long long size, int cache, void **kva);
 /* kernel VA reserved by a pageable buffer mapping, filled later by xg_vm_x_map_at() */
@@ -30,8 +32,9 @@ xg_vm_xmem_t xg_vm_x_map_at(xg_vm_xmem_t resv, void *va, const unsigned long lon
 /* put the reservation's own backing back over [va, va + size) */
 int xg_vm_x_unmap_at(xg_vm_xmem_t resv, void *va, unsigned long long size);
 void xg_vm_x_release(xg_vm_xmem_t xm);
-/* wire npages of the calling process from uaddr (page aligned); pa[] gets each page; released by xg_vm_x_release */
-xg_vm_xmem_t xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, unsigned long long *pa);
+/* wire npages of the calling process from uaddr (page aligned); pa[] gets each page; released by xg_vm_x_release.
+ * *gone: it failed because the process has nothing mapped at some of these addresses any more */
+xg_vm_xmem_t xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, unsigned long long *pa, int *gone);
 /*
  * I-123: may the calling process's range be held for reading only (i915 userptr READ_ONLY)? 1: every page readable
  * and some region not writable, each such region anonymous, SM_PRIVATE and referenced once; 0: all writable; -1: a
@@ -41,12 +44,30 @@ xg_vm_xmem_t xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, in
 int xg_vm_x_user_ro(unsigned long long uaddr, unsigned long long len);
 /* debug.xegfx_userptr_ro: userptr objects made read-only so far (its presence tells the Metal plugin this kext has I-123) */
 extern int xg_userptr_ro_count;
+/* debug.xegfx_userptr_gone: userptr objects whose memory the process had taken away before the GPU first saw them */
+extern int xg_userptr_gone_count;
 /* map n physical ranges, in order, into the kernel at an address IOKit picks; *kva gets it */
 xg_vm_xmem_t xg_vm_x_map_kernel(const unsigned long long *pa, const unsigned long long *len, unsigned int n, int cache,
     void **kva);
 /* map n physical ranges, in order, into the calling process (writable or read-only); *uaddr gets the address */
 xg_vm_xmem_t xg_vm_x_map_user(const unsigned long long *pa, const unsigned long long *len, unsigned int n, int cache,
     int writable, unsigned long long *uaddr);
+/*
+ * Issue 32: a process can hand such memory to another one (mach_make_memory_entry_64, mach_vm_remap, XPC) and end first.
+ * macOS sees pages of a device there, so the other one's mapping does not keep them: given back, they are found still
+ * mapped and the Mac panics (pmap_recycle_page), or somebody else's data shows up in them.
+ * xg_vm_x_copies ends the caller's own mapping, which is the first half of its release, and says whether anybody else
+ * still has the memory: 0, nobody: release it and give the pages back. Not 0: keep the handle and the pages, ask again later.
+ * Once the caller's mapping is gone nobody can make a first copy any more, so a 0 stays a 0.
+ */
+int xg_vm_x_copies(xg_vm_xmem_t xm);
+/* finds out what the count is for memory that only we have, and that one more user shows in it; call once before the first
+ * mapping. When this macOS does not tell, xg_vm_x_copies always says 0, as before */
+void xg_vm_x_copies_init(void);
+/* debug.xegfx_copies: that count (-1: cannot tell); mappings that ended with a copy in use: now, their bytes, all, given back */
+extern int xg_vm_alone;
+extern unsigned int xg_vm_left_n;
+extern unsigned long long xg_vm_left_bytes, xg_vm_left_made, xg_vm_left_back;
 
 /* kernel pages of [va, va + n pages) that have a page table entry now (the lookup faults nothing in); when bits is not
  * NULL it gets "1 0 1 ..." (2 * n bytes) */

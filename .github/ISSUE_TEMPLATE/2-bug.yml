@@ -3,7 +3,7 @@ description: Something is wrong once the driver is running
 body:
   - type: input
     id: hardware
-    attributes: {label: "Machine, GPU PCI ID and macOS build", placeholder: "Dell G15 5530, 8086:a78b, 25G342"}
+    attributes: {label: "Machine, GPU PCI ID, macOS build and XeGfx version", placeholder: "Dell G15 5530, 8086:a78b, 25G450, 0.3.2"}
     validations: {required: true}
   - type: textarea
     id: bug
@@ -15,4 +15,4 @@ body:
     validations: {required: true}
   - type: textarea
     id: report
-    attributes: {label: "Output of tools/report.sh", description: "Right after the problem, if the machine still runs. Read it before posting.", render: text}
+    attributes: {label: "Report: Send report… in the app, or tools/report.sh", description: "Right after the problem, if the machine still runs. Read it before posting.", render: text}

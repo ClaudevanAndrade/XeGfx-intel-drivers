@@ -96,7 +96,9 @@ xg_pci_xnu_bar(xg_pci_xnu_t *h, int reg, unsigned long long *base, unsigned long
 
 	if (m == NULL)
 		return (ENOENT);
-	*base = m->getPhysicalAddress();
+	/* The BAR's own address. With VT-d on, getPhysicalAddress() maps the range for DMA and returns that address instead:
+	   i915 then took ordinary memory for the GPU's registers (issue 58). */
+	*base = m->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
 	*len = m->getLength();
 	return (0);
 }

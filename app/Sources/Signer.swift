@@ -3,7 +3,7 @@ import IOKit
 
 /// This Mac's own signing key, for running the driver with AMFI on. The key is made here with the system's openssl, only root can read it
 /// and it never leaves the Mac. AMFIAnchor (b00t0x) makes AMFI accept what it signs, once its public half is in the EFI as a codeless kext.
-let engineKext = "AMFIAnchor.kext", anchorKext = "XeGfxSetupAnchor.kext", engineID = "org.b00t0x.AMFIAnchor", anchorID = "io.github.rodgod-rr.XeGfxSetupAnchor"
+let engineKext = "AMFIAnchor.kext", anchorKext = "XeGfxSetupAnchor.kext", engineID = "org.b00t0x.AMFIAnchor", passID = "com.dhinakg.AMFIPass", anchorID = "io.github.rodgod-rr.XeGfxSetupAnchor"
 let keyHome = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["keyHome"] as? String ?? "/Library/Application Support/XeGfx Setup Signing"   // -keyHome <folder>: for tests
 let rcodesignSum = "21588902f0698182c21b14d9623c424eb32595f675ace5b31dc1c3f3b0223ec1"   // rcodesign 0.29.0, x86_64 part; build.sh checks it too
 
@@ -100,6 +100,18 @@ func anchorAccepted(_ a: Anchor, engine: [[String: Any]], providers: [[String: A
         return p["AMFIAnchorProviderID"] as? String == anchorID && n(p, "AnchorRegistrationStatus") == 1 && n(p, "RejectedAnchorCount") == 0
             && l.values.contains { let d = $0 as? [String: Any]; return d?["SPKI"] as? Data == a.spki && d?["SKID"] as? Data == a.skid } } }
 
+/// What AMFIAnchor says of itself: InstallStatus 1 is in place, 2 is "another kext got there first" (its Docs/ProviderSchema.md). nil: it is not there.
+func anchorState(_ engine: [[String: Any]]) -> (install: Int, ready: Int, anchors: Int)? {
+    engine.first.map { d in func n(_ k: String) -> Int { (d[k] as? NSNumber)?.intValue ?? -1 }; return (n("InstallStatus"), n("AnchorReady"), n("AnchorCount")) } }
+/// The line of the diagnosis on how AMFI is dealt with in this start.
+func amfiCheck(amfiOff: Bool, helpers: [String], anchor: Int?, works: Bool) -> (Status, Loc) {
+    if amfiOff { return (.ok, Loc("desligado por boot-arg", "off, by boot argument")) }
+    if works { return (.ok, helpers.isEmpty ? Loc("ligado, e o driver funciona", "on, and the driver works") : Loc(helpers.joined(separator: ", "))) }
+    if helpers.contains("AMFIAnchor") {
+        if anchor == 2 { return (.failure, Loc("o AMFIAnchor não se instalou, porque outra kext chegou antes: na EFI ele e a chave têm de vir antes do AMFIPass", "AMFIAnchor did not install itself, because another kext got there first: in the EFI it and the key must come before AMFIPass")) }
+        return anchor == 1 ? (.ok, Loc(helpers.joined(separator: ", "))) : (.warning, Loc("o AMFIAnchor não confirmou que se instalou (estado \(anchor ?? -1))", "AMFIAnchor did not confirm that it installed itself (state \(anchor ?? -1))")) }
+    return (.warning, helpers.isEmpty ? Loc("ligado, sem AMFIPass nem AMFIAnchor: o plugin pode não carregar", "on, without AMFIPass or AMFIAnchor: the plugin may not load")
+        : Loc("ligado, só com o AMFIPass: sozinho ele não basta para o driver", "on, with AMFIPass only: alone it is not enough for the driver")) }
 /// AMFIAnchor does not register its service, so it is found by walking the registry.
 func registry(_ cls: String) -> [[String: Any]] {
     var it: io_iterator_t = 0; guard IORegistryCreateIterator(kIOMainPortDefault, kIOServicePlane, IOOptionBits(kIORegistryIterateRecursively), &it) == KERN_SUCCESS else { return [] }

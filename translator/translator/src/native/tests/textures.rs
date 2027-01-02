@@ -7849,16 +7849,80 @@ fn translate_pixel_linear_2d(name: &str, ll: &str) -> (Vec<u8>, String, std::pat
 }
 
 #[test]
-fn native_kernel_pixel_linear_2d_clamp_to_edge_samples_through_the_hardware_filter() {
-    // 4 fetches and a blend per sample ran 2.2x slower than the hardware filter on NVIDIA (MPS's Gaussian blur);
-    // coord / size through the same normalized sampler gives the pixel-space result
-    let (spv, asm, tmp) = translate_pixel_linear_2d("pixel_linear_hw", &pixel_linear_2d_kernel(false, "zeroinitializer"));
-    assert!(asm.contains("OpImageSampleExplicitLod"), "{asm}");
-    assert!(asm.contains("OpImageQuerySize"), "{asm}");
-    assert!(asm.contains("OpFDiv"), "{asm}");
-    assert!(!asm.contains("OpImageFetch"), "{asm}");
+fn native_kernel_pixel_linear_2d_clamp_to_edge_keeps_the_exact_blend() {
+    // XeGfx: compute keeps the four fetches unless NVMTL_PIXEL_HW_FILTER is set, because Vision's text recognition reads worse
+    // through the filter's rounded weights. A fragment shader goes through the filter (the tests below).
+    if std::env::var_os("NVMTL_PIXEL_HW_FILTER").is_some() {
+        return;
+    }
+    let (spv, asm, tmp) = translate_pixel_linear_2d("pixel_linear_exact", &pixel_linear_2d_kernel(false, "zeroinitializer"));
+    assert!(asm.contains("OpImageFetch"), "{asm}");
+    assert!(!asm.contains("OpImageSample"), "{asm}");
     if std::process::Command::new("spirv-val").arg("--version").output().is_ok() {
         tools::spirv_val_bytes(&spv, &tmp).expect("spirv-val");
+    }
+}
+
+/// CoreDisplay's TextureCopy, as macOS 26 ships it: the level is not named, which in a fragment is an implicit one.
+fn pixel_linear_2d_fragment(sampler: u64, offset: &str, level: &str) -> String {
+    format!(r#"
+target triple = "spirv-unknown-vulkan1.2"
+
+@__air_sampler_state = internal addrspace(2) constant [2 x i64] [i64 {sampler}, i64 0], align 8
+
+define <4 x float> @TextureCopy(<4 x float> %0, <2 x float> %1, ptr addrspace(1) %2) {{
+  %4 = tail call {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1) %2, ptr addrspace(2) @__air_sampler_state, <2 x float> %1, i1 true, <2 x i32> {offset}, {level}, float 0.000000e+00, i32 0)
+  %5 = extractvalue {{ <4 x float>, i8 }} %4, 0
+  ret <4 x float> %5
+}}
+
+declare {{ <4 x float>, i8 }} @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)
+
+!air.fragment = !{{!0}}
+!air.sampler_states = !{{!7}}
+!0 = !{{ptr @TextureCopy, !1, !3}}
+!1 = !{{!2}}
+!2 = !{{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}}
+!3 = !{{!4, !5, !6}}
+!4 = !{{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"position"}}
+!5 = !{{i32 1, !"air.fragment_input", !"generated(8texcoordDv2_f)", !"air.center", !"air.perspective", !"air.arg_type_name", !"float2", !"air.arg_name", !"texcoord"}}
+!6 = !{{i32 2, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_name", !"tex"}}
+!7 = !{{!"air.sampler_state", ptr addrspace(2) @__air_sampler_state}}
+"#, sampler = sampler, offset = offset, level = level)
+}
+
+fn translate_pixel_linear_fragment(name: &str, ll: &str) -> String {
+    let tmp = std::env::temp_dir().join(format!("metal2vulkan_{name}_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let spv = crate::translate_sanitized_native(ll, Stage::Fragment, &tmp).expect("translate");
+    if std::process::Command::new("spirv-val").arg("--version").output().is_ok() {
+        tools::spirv_val_bytes(&spv, &tmp).expect("spirv-val");
+    }
+    disassemble(&spv).expect("disassemble")
+}
+
+#[test]
+fn native_fragment_pixel_linear_copy_reads_level_zero_through_the_hardware_filter() {
+    let asm = translate_pixel_linear_fragment("pixel_copy", &pixel_linear_2d_fragment(34901797601053257, "zeroinitializer", "i1 false, float 0.000000e+00"));
+    assert!(asm.contains("OpImageSampleExplicitLod"), "{asm}");
+    assert!(asm.contains("OpFDiv"), "{asm}");
+    assert!(!asm.contains("OpImageSampleImplicitLod"), "an implicit level blends mips\n{asm}");
+    assert!(!asm.contains("OpImageFetch"), "{asm}");
+}
+
+#[test]
+fn native_fragment_pixel_linear_keeps_the_exact_blend_where_the_sampler_cannot_do_it() {
+    let copy = 34901797601053257u64;
+    let cases = [
+        ("clamp_to_zero", pixel_linear_2d_fragment(copy & !0x1ff, "zeroinitializer", "i1 false, float 0.000000e+00")),
+        ("offset", pixel_linear_2d_fragment(copy, "<i32 3, i32 0>", "i1 false, float 0.000000e+00")),
+        ("level one", pixel_linear_2d_fragment(copy, "zeroinitializer", "i1 true, float 1.000000e+00")),
+        ("bias", pixel_linear_2d_fragment(copy, "zeroinitializer", "i1 false, float 1.000000e+00")),
+    ];
+    for (what, ll) in cases {
+        let asm = translate_pixel_linear_fragment("pixel_keep", &ll);
+        assert!(asm.contains("OpImageFetch"), "{what}\n{asm}");
+        assert!(!asm.contains("OpImageSample"), "{what}\n{asm}");
     }
 }
 

@@ -4,11 +4,14 @@
 It exports C++ templates and inline functions as weak definitions. dyld shares those between all the images of a process, also with
 RTLD_LOCAL, and takes the first one it finds: in an app that has already opened Apple's LLVM (its shader compiler, or OpenGL) about 490
 pointers of ours went to Apple's, another version with other structures. Here every weak import is bound to one library: this one where
-it defines the symbol, else the C++ library; and the two header flags that put the image in the shared search go away.
+it defines the symbol, else the C++ library; and the header flag that offers its symbols to the others goes away.
+operator new and delete stay shared, as in any other library: an app may bring its own (every Unity game does), dyld then makes libc++ use
+them too, and a string libc++ allocated for LLVM has to be freed by the same pair. Bound to libc++ they aborted in LLVM's constructors.
 Use: llvm_alone.py <in> <out>. The result has to be signed again. Refuses anything it does not know, and a file already done is copied."""
-import struct, subprocess, sys
+import re, struct, subprocess, sys
 
-WEAK_DEFINES, BINDS_TO_WEAK = 0x8000, 0x10000
+WEAK_DEFINES = 0x8000                                                      # BINDS_TO_WEAK stays, for new and delete
+NEW_DELETE = re.compile(r'__Z(n[wa]m|d[la]Pvm?)(St11align_val_t)?(RKSt9nothrow_t)?$')
 
 
 def main(src, dst):
@@ -30,7 +33,7 @@ def main(src, dst):
     assert len(cxx) == 1, 'libc++ not found once'
     out = subprocess.run(['nm', '-gjU', src], check=True, capture_output=True, text=True).stdout
     own = set(out.split())
-    mine = other = 0
+    mine = other = shared = 0
     for i in range(count):
         o = fix + imports + 4 * i
         v, = struct.unpack_from('<I', b, o)
@@ -38,15 +41,19 @@ def main(src, dst):
             continue
         n = fix + symbols + (v >> 9)
         name = b[n:b.index(b'\0', n)].decode()
+        if NEW_DELETE.match(name) and name not in own:
+            shared += 1
+            continue
         if name in own:
             to, mine = 0, mine + 1                                        # BIND_SPECIAL_DYLIB_SELF
         else:
-            assert name.startswith(('__ZN', '__ZS', '__ZT', '__ZdaP', '__ZdlP', '__Zna', '__Znw', '__ZNK')), name + ': whose is it?'
+            assert name.startswith(('__ZN', '__ZS', '__ZT', '__ZNK')), name + ': whose is it?'
             to, other = cxx[0], other + 1
         struct.pack_into('<I', b, o, v & ~0xff | to)
-    struct.pack_into('<I', b, 24, flags & ~(WEAK_DEFINES | BINDS_TO_WEAK))
+    struct.pack_into('<I', b, 24, flags & ~WEAK_DEFINES)
     open(dst, 'wb').write(b)
-    print('libLLVM: %d weak imports bound to itself, %d to libc++' % (mine, other))
+    assert shared, 'no operator new or delete among the weak imports: is this file from before 28/12?'
+    print('libLLVM: %d weak imports bound to itself, %d to libc++, %d (new and delete) left shared' % (mine, other, shared))
 
 
 main(*sys.argv[1:])

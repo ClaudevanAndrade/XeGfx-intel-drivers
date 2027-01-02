@@ -1,5 +1,6 @@
 // xevk.c: see xevk.h. The setup is xevp9dec.c's, made codec-neutral.
 #include "xevk.h"
+#include "../../plugin/xg_env.h"
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,9 +36,9 @@ static int open_instance(XeVkVid *v, const char *name)
     const char *dbg = getenv("ANV_DEBUG");   // older ANV builds keep the video queue behind a debug flag
     if (!dbg || !strstr(dbg, "video-decode")) {
         char b[256]; snprintf(b, sizeof b, "%s%svideo-decode", dbg ? dbg : "", dbg && *dbg ? "," : "");
-        setenv("ANV_DEBUG", b, 1);
+        xg_setenv("ANV_DEBUG", b, 1);
     }
-    if (!getenv("VK_ICD_FILENAMES") && !getenv("VK_DRIVER_FILES")) setenv("VK_ICD_FILENAMES", "/Library/GPUBundles/nvmtl-xe/intel_icd.json", 1);
+    if (!getenv("VK_ICD_FILENAMES") && !getenv("VK_DRIVER_FILES")) xg_setenv("VK_ICD_FILENAMES", "/Library/GPUBundles/nvmtl-xe/intel_icd.json", 1);
     const char *lp = getenv("XEVIDEO_VULKAN") ? getenv("XEVIDEO_VULKAN") : "/Library/GPUBundles/nvmtl-xe/libvulkan.dylib";
     if (!(v->lib = dlopen(lp, RTLD_NOW | RTLD_LOCAL))) { XERR("%s", dlerror()); return -1; }
     v->gipa = (PFN_vkGetInstanceProcAddr)dlsym(v->lib, "vkGetInstanceProcAddr");

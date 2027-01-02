@@ -1,5 +1,6 @@
 // xeenc.c: see xeenc.h.
 #include "xeenc.h"
+#include "../../plugin/xg_env.h"
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <dlfcn.h>
@@ -83,7 +84,7 @@ static int open_instance(XeEnc *v)
     const char *dbg = getenv("ANV_DEBUG");   // Mesa keeps video encoding behind this (ours turns it on, see anv_instance.c)
     if (!dbg || !strstr(dbg, "video-encode")) {
         char b[256]; snprintf(b, sizeof b, "%s%svideo-encode", dbg ? dbg : "", dbg && *dbg ? "," : "");
-        setenv("ANV_DEBUG", b, 1);
+        xg_setenv("ANV_DEBUG", b, 1);
     }
     // the driver itself, not the loader: a sandboxed process (VTEncoderXPCService) has no VK_ICD_FILENAMES
     const char *lp = getenv("XEVIDEO_ANV") ? getenv("XEVIDEO_ANV") : "/Library/GPUBundles/nvmtl-xe/libvulkan_intel.dylib";

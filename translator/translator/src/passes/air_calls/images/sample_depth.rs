@@ -484,6 +484,13 @@ pub(in crate::passes) enum SampleLevel {
     Bias(Word),
 }
 
+/// Where the call carries its level or bias: the first float after the coordinate, whose flag is the argument before it.
+pub(in crate::passes) fn sample_level_slot(ctx: &Ctx, arrayed: bool, args: &[Word]) -> Option<usize> {
+    let start = if arrayed { 4 } else { 3 };
+    let offset = args.get(start..)?.iter().position(|&arg| scalar_float_width(ctx, arg).is_some())?;
+    sample_level_flag(ctx, args, start + offset).map(|_| start + offset)
+}
+
 pub(in crate::passes) fn classify_sample_level(ctx: &Ctx, arrayed: bool, args: &[Word]) -> Option<SampleLevel> {
     let start = if arrayed { 4 } else { 3 };
     let rest = args.get(start..)?;

@@ -21,13 +21,14 @@ cat > "$T/t.c" <<'C'
 static unsigned long long mem = 16ull << 30; static const char *args = "";
 unsigned long long xg_vm_x_memsize(void) { return mem; }
 int xg_vm_x_boot_flag(const char *n) { const char *a = strstr(args, n); return a && (a[strlen(n)] == 0 || a[strlen(n)] == ' '); }
-int xg_vm_guard, xg_vm_hold_block, xg_vm_chunk, xg_vm_stretch, xg_vm_dry, kpages; int xg_vm_kpages_set(int n) { kpages = n; return 0; } int xg_vm_keep; int xg_vm_keep_set(int n) { xg_vm_keep = n; return 0; } static _Atomic int cap = -1;
+int xg_vm_guard, xg_vm_hold_block, xg_vm_chunk, xg_vm_stretch, kpages; int xg_vm_kpages_set(int n) { kpages = n; return 0; } static _Atomic int cap = -1;
+int xg_vm_trace_set(int on) { (void)on; return 0; } int xg_vm_loose; int xg_vm_loose_set(int on) { xg_vm_loose = on; return 0; }
 int xg_vm_pool_set(int mb) { if (mb < 0 || mb > 2048) return EINVAL; atomic_store(&cap, mb); return 0; }
 #include "real.c"
 #undef printf
 static int bad, n;
 static void is(const char *w, int got, int want) { n++; if (got != want) { bad++; printf("ERRO %s: %d, esperado %d\n", w, got, want); } }
-static void boot(const char *a) { args = a; atomic_store(&cap, -1); xg_pool_base = xg_pool_desk = xg_pool_byhand = 0; xg_vm_chunk = xg_vm_stretch = 0; }
+static void boot(const char *a) { args = a; atomic_store(&cap, -1); xg_pool_base = xg_pool_desk = xg_pool_byhand = 0; xg_vm_chunk = xg_vm_stretch = xg_vm_loose = 0; }
 static void *d(void *x) { xg_vm_defaults(); return x; }
 static void *k(void *x) { xg_vm_pool_desktop(3840, 2160); return x; }
 static void *m(void *x) { xg_vm_pool_hand(200); return x; }
@@ -37,9 +38,15 @@ int main(void) {
 	is("1800p", xg_vm_pool_desk_mb(3200, 1800, 16 * G), 96); is("4K", xg_vm_pool_desk_mb(3840, 2160, 16 * G), 128);
 	is("4K, 8 GB", xg_vm_pool_desk_mb(3840, 2160, 8 * G), 128); is("4K, 4 GB", xg_vm_pool_desk_mb(3840, 2160, 4 * G), 64);
 	is("5K", xg_vm_pool_desk_mb(5120, 2880, 16 * G), 240); is("8K", xg_vm_pool_desk_mb(7680, 4320, 64 * G), 256);
+	/* loose chunks (-xegfxvmloose): off unless asked for, and then the only kind also with more than 48 GB */
+	for (int g = 16; g <= 64; g += 48) { mem = (unsigned long long)g * G; const int big = g == 64;
+		boot(""); xg_vm_defaults(); is("solto: desligado", xg_vm_loose, 0); is("solto: blocos", xg_vm_chunk, big ? 0 : 16);
+		boot("-xegfxvmloose"); xg_vm_defaults(); is("solto: ligado", xg_vm_loose, 1); is("solto: com blocos", xg_vm_chunk, 16); is("solto: reserva", atomic_load(&cap), 64); is("solto: trechos", xg_vm_stretch, 1);
+		boot("-xegfxnochunk -xegfxvmloose"); xg_vm_defaults(); is("nochunk vale mais", xg_vm_loose + xg_vm_chunk, 0); }
+	mem = 16 * G;
 	is("0", xg_vm_pool_desk_mb(0, 1080, 16 * G), 0); is("absurdo", xg_vm_pool_desk_mb(1u << 31, 9, 16 * G), 0);
 	boot("-xegfxnovmstretch"); xg_vm_defaults(); is("em blocos, desligado pelo boot-arg", xg_vm_stretch, 0);
-	boot("-xegfxvmdry"); xg_vm_defaults(); is("espera, com o boot-arg", xg_vm_dry, 1); xg_vm_dry = 0; xg_vm_defaults(); xg_vm_dry = 0; boot(""); xg_vm_defaults(); is("espera, desligada", xg_vm_dry, 0); is("folhas, por padrao", kpages, 256); boot("-xegfxnovmkpages"); xg_vm_defaults(); is("folhas, desligadas pelo boot-arg", kpages, 0);
+	boot(""); xg_vm_defaults(); is("folhas, por padrao", kpages, 256); boot("-xegfxnovmkpages"); xg_vm_defaults(); is("folhas, desligadas pelo boot-arg", kpages, 0);
 	boot("-xegfxnochunk"); xg_vm_defaults(); is("em blocos, nao com -xegfxnochunk", xg_vm_stretch, 0);
 	boot(""); xg_vm_defaults(); is("em blocos, por padrao", xg_vm_stretch, 1); is("boot", cap, 64); xg_vm_pool_desktop(1920, 1080); is("1080p fica", cap, 64);
 	xg_vm_pool_desktop(3840, 2160); is("vai a 4K", cap, 128); xg_vm_pool_desktop(1920, 1080); is("volta", cap, 64);

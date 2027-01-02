@@ -3,7 +3,7 @@
 #import <Metal/Metal.h>
 #include <dlfcn.h>
 int main(void) { @autoreleasepool { if (getenv("PLUGIN") && !dlopen(getenv("PLUGIN"), RTLD_NOW | RTLD_GLOBAL)) { puts(dlerror()); return 1; }
-  id<MTLDevice> d = nil; for (id<MTLDevice> x in MTLCopyAllDevices()) if (x.lowPower) d = x; if (!d) return 1; NSError *e = nil; id<MTLCommandQueue> q = [d newCommandQueue]; int ruins = 0, tot = 0;
+  id<MTLDevice> d = nil; for (id<MTLDevice> x in MTLCopyAllDevices()) if (x.lowPower || MTLCopyAllDevices().count == 1) d = x; if (!d) { puts("sem GPU Intel"); return 1; } NSError *e = nil; id<MTLCommandQueue> q = [d newCommandQueue]; int ruins = 0, tot = 0;
   const char *ts[] = { "uchar", "ushort", "uint", "ushort4", "uint4" }; const int sz[] = { 1, 2, 4, 8, 16 }, al[] = { 1, 2, 4, 8, 16 }, comp[] = { 1, 1, 1, 4, 4 };
   for (int t = 0; t < 5; t++) {
     NSString *s = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal; kernel void k(device const %s *a [[buffer(0)]], device %s *o [[buffer(1)]], device const uint *ix [[buffer(2)]], uint i [[thread_position_in_grid]]) { o[ix[i]] = a[ix[i + 64]]; }", ts[t], ts[t]];

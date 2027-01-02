@@ -50,11 +50,40 @@ t("no Lilu, Vault or another file: refused", fails(efi(["VirtualSMC.kext"], args
 t("an argument replaces its old value only", setArg(["nvfb=1", "nvfbheads=4", "-nvoff"], "nvfb=0") == ["nvfbheads=4", "-nvoff", "nvfb=0"])
 t("removing and keeping arguments", try! planEFI(base, EFIOptions(args: ["alcid=3"], remove: ["keepsyms=1"]), coresPresent: false).args == ["-wegnoegpu", "alcid=3"])
 t("a required argument cannot be removed", try! planEFI(p1.config, EFIOptions(video: true, remove: ["xegfxboot=1"]), coresPresent: true).args.contains("xegfxboot=1"))
+t("a beta comes before its release", readVersion("v0.3.2-beta.2\n") == .release("0.3.2-beta.2") && isNewer("0.3.2", than: "0.3.2-beta.2") && !isNewer("0.3.2-beta.2", than: "0.3.2") && isNewer("0.3.2-beta.10", than: "0.3.2-beta.2") &&
+  isNewer("0.3.2-beta.2", than: "0.3.1") && !isNewer("0.3.1", than: "0.3.2-beta.2") && isNewer("0.2.1-2", than: "0.2.1") && isNewer("0.3.0", than: "0.2.1-2") && !isNewer("0.3.2", than: "0.3.2") && isNewer("1.7.2", than: "1.7.1"))
 t("versions", readVersion("v0.1.7\n") == .release("0.1.7") && readVersion("v0.1.6-7-gd940e7d") == .build("v0.1.6-7-gd940e7d") && readVersion("v0.2.1-2\n") == .release("0.2.1-2") && readVersion("v0.2.1-2-3-gd940e7d") == .build("v0.2.1-2-3-gd940e7d") && isNewer("0.2.1-2", than: "0.2.1") && isNewer("0.2.2", than: "0.2.1-2") && isNewer("0.2.1-10", than: "0.2.1-2") && !isNewer("0.2.1", than: "0.2.1-2") && isNewer("0.1.10", than: "0.1.9") && !isNewer("0.1.6", than: "0.1.6"))
 func rel(_ url: String, _ dig: String) -> Release? { try? parseRelease(try! JSONSerialization.data(withJSONObject: ["tag_name": "v0.1.6", "assets": [["name": "XeGfx-0.1.6.zip", "size": 1, "browser_download_url": url, "digest": dig]]])) }
 let good = "https://github.com/rodgod-rr/XeGfx-intel-drivers/releases/download/v0.1.6/XeGfx-0.1.6.zip", dig = "sha256:" + String(repeating: "a", count: 64)
 t("only this project's release, with its sum", rel(good, dig) != nil && rel(good, "") == nil && rel(good.replacingOccurrences(of: "rodgod-rr", with: "x"), dig) == nil && rel(good.replacingOccurrences(of: "https", with: "http"), dig) == nil)
 t("signing: refused unless clear", signing(authority: nil, amfiOff: false, helpers: []) == .refused && signing(authority: nil, amfiOff: true, helpers: []) == .adHoc && signing(authority: "Own", amfiOff: true, helpers: ["AMFIPass"]) == .own("Own") && signing(authority: nil, amfiOff: false, helpers: ["AMFIPass", "AMFIAnchor"]) == .own("AMFIAnchor"))
+t("signing: AMFIPass alone is refused", signing(authority: nil, amfiOff: false, helpers: ["AMFIPass"]) == .refused)
+t("signing: what works now, and kexts without a Metal plugin, still go", signing(authority: nil, amfiOff: false, helpers: ["AMFIPass"], works: true) == .adHoc && signing(authority: nil, amfiOff: false, helpers: ["AMFIPass"], kexts: true) == .adHoc
+  && signing(authority: nil, amfiOff: false, helpers: [], kexts: true) == .refused && signing(authority: nil, amfiOff: false, helpers: ["AMFIAnchor"], works: true) == .own("AMFIAnchor"))
+for (n, a, off, k, w, want) in [("ad hoc with AMFI on", nil, false, KeyState.none, false, Status.failure), ("ad hoc, a key made or accepted later", nil, false, .accepted, false, .failure), ("ad hoc with AMFI off", nil, true, .none, false, .ok),
+    ("ad hoc, but the screen is composed", nil, false, .none, true, .ok), ("this Mac's key, accepted", "XeGfx Setup 1", false, .accepted, false, .ok), ("this Mac's key, not accepted", "XeGfx Setup 1", false, .made, false, .failure),
+    ("another certificate", "Somebody", false, .none, false, .info)] as [(String, String?, Bool, KeyState, Bool, Status)] {
+    let c = signatureCheck(authority: a, amfiOff: off, key: k, works: w); t("driver signature: " + n, c.0 == want && !c.1.e.contains("Somebody")) }
+// the last start that failed: the guard's own lines, as in issue 49
+let g49 = "22:00:14 boot-args: xegfxboot=1\n22:00:14 guardas: xegfx-boot-starts=%00 \n22:00:14 estagio=0 quadros= falhas= windowserver=207 hang=0\n22:00:20 estagio=7 quadros=0 falhas=0 windowserver=207 hang=0\n22:00:25 estagio=7 quadros=0 falhas=0 windowserver= hang=0\n22:11:02 estagio=7 quadros=0 falhas=0 windowserver= hang=0\n"
+let f49 = failedStart("20261229-220014", guardLog: g49, kernel: "k1\nk2\n", crash: ["why"])
+t("failed start: told in English", f49 == ["  20261229-220014, from 22:00:14 to 22:11:02: stage 7 of 7, 0 frames, 0 failed, 0 GPU hangs", "  WindowServer: 207, gone", "  WindowServer crash: why", "  kernel: k1", "  kernel: k2"])
+t("failed start: not one that was confirmed", failedStart("x", guardLog: g49 + "22:12:00 CONFIRMADO: area de trabalho no XeGfx por 3 min (xegfx-boot-starts=%00)\n", kernel: "").isEmpty && failedStart("x", guardLog: g49 + "22:12:00 CONFIRMADO, desligamento em ordem com a area de trabalho no XeGfx:x\n", kernel: "").isEmpty)
+t("failed start: a refused confirmation and GC6's word are no confirmation", !failedStart("x", guardLog: g49 + "22:12:00 NAO CONFIRMADO: x\n22:12:01 GC6 CONFIRMADO, 1 (2): x\n", kernel: "").isEmpty)
+t("failed start: not one without the driver", failedStart("x", guardLog: "22:00:14 estagio=0 quadros= falhas= windowserver=207 hang=0\n", kernel: "").isEmpty && failedStart("x", guardLog: "", kernel: "").isEmpty)
+let ips = "{\"app_name\":\"WindowServer\"}\n{\"exception\":{\"type\":\"EXC_CRASH\",\"signal\":\"SIGABRT\"},\"termination\":{\"indicator\":\"Abort trap: 6\"},\"asi\":{\"CoreDisplay\":[\"no device\"]},\"faultingThread\":0,\"threads\":[{\"frames\":[{\"symbol\":\"abort\"},{\"imageOffset\":1},{\"symbol\":\"CreateDisplay\"}]}]}"
+t("crash reason", crashReason(ips) == ["EXC_CRASH, SIGABRT, Abort trap: 6", "CoreDisplay: no device", "in abort < CreateDisplay"] && crashReason("").isEmpty && crashReason("a\nb").isEmpty && crashReason("{}\n{\"faultingThread\":3,\"threads\":[]}").isEmpty)
+do { let fm = FileManager.default, base = NSTemporaryDirectory() + "starts \(getpid())", logs = base + "/logs", dr = base + "/dr"; let day = DateFormatter(); day.locale = Locale(identifier: "en_US_POSIX"); day.dateFormat = "yyyyMMdd-HHmmss"; let now = Date()
+    func start(_ ago: Double, _ g: String, wrote: Double) -> String { let n = day.string(from: now.addingTimeInterval(-ago)), p = logs + "/" + n; try! fm.createDirectory(atPath: p, withIntermediateDirectories: true); try! g.write(toFile: p + "/guarda.log", atomically: true, encoding: .utf8)
+        try! fm.setAttributes([.modificationDate: now.addingTimeInterval(-wrote)], ofItemAtPath: p + "/guarda.log"); return n }
+    func crash(_ n: String, _ ago: Double) { try! ips.write(toFile: dr + "/" + n, atomically: true, encoding: .utf8); try! fm.setAttributes([.modificationDate: now.addingTimeInterval(-ago)], ofItemAtPath: dr + "/" + n) }
+    try! fm.createDirectory(atPath: dr, withIntermediateDirectories: true); try! fm.createDirectory(atPath: logs + "/.other", withIntermediateDirectories: true)
+    t("failed start: none yet", lastFailedStart(base + "/none").isEmpty && lastFailedStart(logs, crashes: dr, now: now).isEmpty)
+    let bad = start(3600, g49, wrote: 3000); _ = start(1800, "22:00:14 estagio=0 quadros= falhas= windowserver=207 hang=0\n", wrote: 600); crash("WindowServer-a.ips", 3500); crash("WindowServer-b.ips", 60); crash("Other-c.ips", 3400)
+    let l = lastFailedStart(logs, crashes: dr, now: now); t("failed start: found behind a start without the driver, with its own crash", l.first?.contains(bad) == true && l.filter { $0.contains("SIGABRT") }.count == 1)
+    crash("WindowServer-a.ips", 7200); t("failed start: a crash of another start stays out", !lastFailedStart(logs, crashes: dr, now: now).joined().contains("SIGABRT"))
+    let live = start(60, g49, wrote: 2); t("failed start: the one still being watched is not judged", lastFailedStart(logs, crashes: dr, now: now).first?.contains(bad) == true && lastFailedStart(logs, crashes: dr, now: now.addingTimeInterval(300)).first?.contains(live) == true)
+    try? fm.removeItem(atPath: base) }
 // the root script, run as this user on a package whose instalar.sh only says how it was called
 let tmp = NSTemporaryDirectory() + "xs it's \(getpid())", fm = FileManager.default; try! fm.createDirectory(atPath: tmp + "/XeGfx-9.9.9", withIntermediateDirectories: true); try! fm.createDirectory(atPath: tmp + "/root", withIntermediateDirectories: true)
 try! "echo \"$1 ADHOC=$ADHOC ASSINA=$ASSINA\"; [ \"$1\" != \"$FAIL\" ]".write(toFile: tmp + "/XeGfx-9.9.9/instalar.sh", atomically: true, encoding: .utf8)
@@ -102,6 +131,19 @@ lilu("1.7.2"); fm.createFile(atPath: oc + "/Kexts/Lilu.kext/Contents/MacOS/Lilu"
 try! efi(["Lilu.kext", "VirtualSMC.kext"], args: "amfi_get_out_of_my_way=1 keepsyms=1").write(to: URL(fileURLWithPath: oc + "/config.plist"))
 let usb = try! EFIFolder(URL(fileURLWithPath: tmp + "/usb")), a1 = try! usb.plan(EFIOptions(anchor: true))
 t("EFI: AMFIAnchor and the key go right after Lilu's users, AMFI stays off", list(a1.config).filter { !$0.hasPrefix("Virtual") } == ["Lilu.kext", engineKext, anchorKext] && a1.args.contains("amfi_get_out_of_my_way=1"))
+func anchorOrder(_ k: [String]) -> [String] { let u = tmp + "/ord\(k.count)\(k.last!)", o = u + "/EFI/OC"; try! fm.createDirectory(atPath: u + "/EFI", withIntermediateDirectories: true); try! fm.copyItem(atPath: oc, toPath: o)
+    for n in k where !n.hasPrefix("Lilu") { let i = ["AMFIPass.kext": "com.dhinakg.AMFIPass", engineKext: engineID][n] ?? "x." + n; if n == engineKext { try! fm.copyItem(atPath: fm.currentDirectoryPath + "/" + engineKext, toPath: o + "/Kexts/" + n); continue }
+        try! fm.createDirectory(atPath: o + "/Kexts/\(n)/Contents/MacOS", withIntermediateDirectories: true); fm.createFile(atPath: o + "/Kexts/\(n)/Contents/MacOS/x", contents: Data())
+        try! (["CFBundleIdentifier": i, "CFBundleExecutable": "x", "CFBundleShortVersionString": "1", "OSBundleLibraries": ["as.vit9696.Lilu": "1.2.0"]] as NSDictionary).write(to: URL(fileURLWithPath: o + "/Kexts/\(n)/Contents/Info.plist")) }
+    try! efi(k, args: "keepsyms=1").write(to: URL(fileURLWithPath: o + "/config.plist")); return list((try! EFIFolder(URL(fileURLWithPath: u)).plan(EFIOptions(anchor: true))).config) }
+t("EFI: AMFIAnchor goes before AMFIPass", anchorOrder(["Lilu.kext", "AMFIPass.kext", "VirtualSMC.kext"]) == ["Lilu.kext", engineKext, anchorKext, "AMFIPass.kext", "VirtualSMC.kext"])
+t("EFI: AMFIAnchor already there, after AMFIPass, is moved", anchorOrder(["Lilu.kext", "AMFIPass.kext", engineKext]) == ["Lilu.kext", engineKext, anchorKext, "AMFIPass.kext"])
+t("EFI: without AMFIPass the order is as before", anchorOrder(["Lilu.kext", "Zeta.kext"]) == ["Lilu.kext", "Zeta.kext", engineKext, anchorKext])
+t("EFI: AMFIPass already after AMFIAnchor stays", anchorOrder(["Lilu.kext", engineKext, "AMFIPass.kext", "Zeta.kext"]) == ["Lilu.kext", engineKext, anchorKext, "AMFIPass.kext", "Zeta.kext"])
+for (n, off, h, a, w, want) in [("AMFI off", true, ["AMFIPass"], nil, false, Status.ok), ("AMFIPass only", false, ["AMFIPass"], nil, false, .warning), ("nothing", false, [], nil, false, .warning), ("AMFIAnchor in place", false, ["AMFIAnchor", "AMFIPass"], 1, false, .ok),
+    ("AMFIAnchor behind another kext, as in issue 49", false, ["AMFIAnchor", "AMFIPass"], 2, false, .failure), ("AMFIAnchor silent", false, ["AMFIAnchor"], nil, false, .warning), ("the driver works", false, ["AMFIPass"], nil, true, .ok)] as [(String, Bool, [String], Int?, Bool, Status)] {
+    t("AMFI check: " + n, amfiCheck(amfiOff: off, helpers: h, anchor: a, works: w).0 == want) }
+t("AMFIAnchor's state", anchorState([["InstallStatus": 2, "AnchorReady": 0, "AnchorCount": 0]])?.install == 2 && anchorState([]) == nil && anchorState([[:]])?.install == -1)
 t("EFI: taking the AMFI argument out too early is refused", (try? usb.plan(EFIOptions(remove: ["amfi_get_out_of_my_way=1"], anchor: true))) == nil && (try? usb.plan(EFIOptions(remove: ["amfi_get_out_of_my_way=1"], anchor: true, amfi: .blocked(["x"])))) == nil)
 try? fm.removeItem(at: supportFolder.appendingPathComponent(anchorKext))   // as on a Mac that never used this: the preview and the change must agree
 let last = EFIOptions(args: ["amfi_get_out_of_my_way=1"], anchor: true, amfi: .ready), a2 = try! usb.plan(last)
@@ -250,6 +292,9 @@ t("args: what suits the G15", argInfos.filter { argUnfit($0, g15m) != nil }.map(
 t("args: what suits an Alder Lake-P on macOS 15", Set(argInfos.filter { argUnfit($0, adl) != nil }.map(\.id)) == Set(argInfos.filter { $0.driver == .cores || $0.use == .nvidia || $0.use == .display12 }.map(\.id)))
 t("args: one name for two displays: the one of this Mac speaks", argShown(ai("power12"), ["xeintelfbpower=1"], g15m) == "1" && argShown(ai("power13"), ["xeintelfbpower=1"], g15m) == nil && argShown(ai("power13"), ["xeintelfbpower=1"], adl) == "1" && argShown(ai("power12"), ["xeintelfbpower=1"], adl) == nil)
 t("args: every GPU of the list has a display", gpuFamilies.values.allSatisfy { displayVersion($0) != nil })
+t("args: a dash too many or too few", argDashes(["-xegfxboot=1", "xegfxvmloose", "-xefbsleep=1", "-hcmode=4"]).map(\.right) == ["xegfxboot=1", "-xegfxvmloose", "-xefbsleep", "hcmode=4"])
+t("args: every argument of ours is written right", argDashes(argInfos.flatMap(\.args) + argInfos.compactMap { i in i.name.map { $0 + (i.picks.first?.value ?? "1") } } + ["-v", "keepsyms=1", "-foo=1", "alcid=11", "igfxfw=2"]).isEmpty)
+t("args: the warning names both", argWarnings(["-xegfxboot=1"]).map(\.e) == ["Nobody reads -xegfxboot=1: write xegfxboot=1"])
 t("args: warnings", argWarnings(["hcmode=4", "hcpower=4,2"]).count == 1 && argWarnings(["-nvoff", "nvrmgc6=1"]).count == 1 && argWarnings(["xegfxmux=1"]).first?.e.contains("nvfbmuxpanel=1") == true && argWarnings(muxArgs).isEmpty && argWarnings(["hcmode=4"], cores: false).count == 1 && argWarnings(["-hcoff"]).isEmpty && argWarnings(around).isEmpty)
 t("args: words for an argument in other tabs", argText("nvrmacpibl=1")?.e.contains("mux") == true && argText("hcpower=4,2")?.e == "Mode on battery and on AC" && argText("alcid=3")?.e == "Audio layout")
 func putA(_ l: [String]) throws { try ge.applyArgs(try ge.planArgs(l)) }

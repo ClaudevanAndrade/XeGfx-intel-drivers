@@ -40,18 +40,33 @@ plant pipe-ones-saved 's/ if \(p\.v\[i\] == ~0u\) p\.v\[i\] = 0;//' & P+=($!)
 plant pipe-one-only 's/kXifbPipe12\[\] = \{ 0x7003c, 0x45270 \}/kXifbPipe12[] = { 0x7003c }/' & P+=($!)
 for p in "${P[@]}"; do wait "$p" || R=1; done
 "$CXX" -std=c++17 "$HERE/../../g15/teste_dc13.cpp" -o "$T/dc13" && "$T/dc13" || R=1
+plant13() { # the same for xifb_dc13.h
+    mkdir -p "$T/$1/g15" "$T/$1/kexts/XeGfxIntelFB"; cp "$HERE/../../g15/teste_dc13.cpp" "$T/$1/g15/"; cp "$FB/xifb_lost.h" "$T/$1/kexts/XeGfxIntelFB/"
+    sed -E "$2" "$FB/xifb_dc13.h" > "$T/$1/kexts/XeGfxIntelFB/xifb_dc13.h"
+    if cmp -s "$FB/xifb_dc13.h" "$T/$1/kexts/XeGfxIntelFB/xifb_dc13.h"; then echo "FAIL planted: $1 changes nothing"; return 1; fi
+    "$CXX" -std=c++17 "$T/$1/g15/teste_dc13.cpp" -o "$T/$1/t" || { echo "FAIL planted: $1 does not build"; return 1; }
+    if "$T/$1/t" > "$T/$1/out"; then echo "FAIL planted: $1 was not noticed"; return 1; fi
+    echo "ok   planted: $1 is noticed"
+}
+P=()
+plant13 cmtg-as-in-0.3.1 's/^    h\.wr\(kXifbFuncCtl2, c & ~kXifbCmtgFollow\);$//' & P+=($!)
+plant13 cmtg-running-left 's/ \|\| \(h\.rd\(kXifbCmtgCtl\) & \(1u << 31\)\)\) return 0;/) return 0;/' & P+=($!)
+plant13 cmtg-whole-register 's/h\.wr\(kXifbFuncCtl2, c & ~kXifbCmtgFollow\)/h.wr(kXifbFuncCtl2, 0)/' & P+=($!)
+plant13 cmtg-ones 's/if \(c == ~0u \|\| /if (/' & P+=($!)
+plant13 cmtg-read-first 's/^    const uint32_t c = h\.rd\(kXifbFuncCtl2\);$/    const uint32_t g = h.rd(kXifbCmtgCtl), c = h.rd(kXifbFuncCtl2); (void)g;/' & P+=($!)
+for p in "${P[@]}"; do wait "$p" || R=1; done
 # panelUp(): each of these must be there once and after the one before
 awk '/^    bool panelUp\(\) \{/ { on = 1 } on { print } on && /^    }$/ { exit }' "$FB/intelfb.cpp" > "$T/up"
 L=0
-for s in 'const bool cut = xifbPowerCut(lost' 'xifbPhyRestore(lost' 'wr(pllEn(s.dpll), rd(pllEn(s.dpll)) | (1u << 27))' 'xifbPpsRestore(lost' '~4u) | 1u | 2u)' 'wr(kPnlRegs[i], fPnlRegv[i])' 'xifbScalerRestore(lost, s.sc)' 'gRestore & 8 ? xifbPipe12Restore(lost, s.p12) : 0' 'linkTrain()' 'wr(XIFB_TRANSCONF, s.conf)' \
-         'wr(XIFB_P1_SURF, surf)' 'const bool cur = cut && (gRestore & 4) && lostCursor()' 'xifbPwmRestore(lost' 'wr(fBlCtl + 8, s.blduty)' 'wr(fBlCtl, s.blctl)'; do
+for s in 'const bool cut = xifbPowerCut(lost' 'xifbPhyRestore(lost' 'wr(pllEn(s.dpll), rd(pllEn(s.dpll)) | (1u << 27))' 'xifbPpsRestore(lost' '        sinkOn();' 'wr(kPnlRegs[i], fPnlRegv[i])' 'xifbScalerRestore(lost, s.sc)' 'gRestore & 8 ? xifbPipe12Restore(lost, s.p12) : 0' 'xifbCmtgLeave(io)' '~3u) | s.dpll)' 'bool trained = sinkTrain();' 'wr(XIFB_TRANSCONF, s.conf)' \
+         'wr(XIFB_P1_SURF, surf)' 'const bool cur = (gRestore & 4) && lostCursor()' 'xifbPwmRestore(lost' 'xifbPnlBlRestore(a, fPnlBl)' 'wr(fBlCtl + 8, s.blduty)' 'wr(fBlCtl, s.blctl)'; do
     N=$(grep -nF "$s" "$T/up" | cut -d: -f1); case $N in ''|*[!0-9]*) echo "FAIL panelUp: '$s' found on lines '$N'"; R=1; continue;; esac
     [ "$N" -gt "$L" ] || { echo "FAIL panelUp: '$s' comes too early"; R=1; }; L=$N
 done
 # dc9Up() on display 12: DC9 off, the PHY, then the wells, as icl_display_core_init()
 awk '/^    void dc9Up\(\) \{/ { on = 1 } on { print } on && /^    }$/ { exit }' "$FB/intelfb.cpp" > "$T/up9"
 L=0
-for s in 'rd(0x45504) & ~8u)' 'xifbPhyRestore(io, fPhyKept, fSeqKept)' 'wr(0x45400, rd(0x45400) | (d.w1 & kReq))'; do
+for s in 'rd(0x45504) & ~8u)' 'xifbPhyRestore(io, fPhyKept, fSeqKept)' 'wr(0x45400, rd(0x45400) | (d.w1 & 2u))' 'dbufSlice(XIFB_DBUF_S1, true)' '| (d.w1 & q)'; do
     N=$(grep -nF "$s" "$T/up9" | cut -d: -f1); case $N in ''|*[!0-9]*) echo "FAIL dc9Up: '$s' found on lines '$N'"; R=1; continue;; esac
     [ "$N" -gt "$L" ] || { echo "FAIL dc9Up: '$s' comes too early"; R=1; }; L=$N
 done

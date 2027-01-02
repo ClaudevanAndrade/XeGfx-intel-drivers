@@ -11,11 +11,12 @@ struct Diagnosis: Codable {
 
 // What is known per model. Only results from a real machine go here; everything else stays experimental.
 private let gpuKnown: [String: (Level, Loc)] = [
-    "a78b": (.recommended, Loc("testada todos os dias num Dell G15 5530", "in daily use on a Dell G15 5530")),
+    "a78b": (.recommended, Loc("testada todos os dias num Dell G15 5530, e um relato de uso em outro notebook", "in daily use on a Dell G15 5530, and a working report from another laptop")),
     "46a8": (.recommended, Loc("confirmada em três notebooks, o último relato na 0.3.0", "confirmed on three laptops, the latest report with 0.3.0")),
-    "9a49": (.reported, Loc("um relato de uso, na 0.1.5", "one working report, with 0.1.5")),
-    "46a6": (.reported, Loc("quatro relatos de uso, o último na 0.3.0", "four working reports, the latest with 0.3.0")),
+    "9a49": (.reported, Loc("quatro relatos de uso, os últimos na 0.3.1", "four working reports, the latest with 0.3.1")),
+    "46a6": (.reported, Loc("seis relatos de uso, o último na 0.3.1", "six working reports, the latest with 0.3.1")),
     "a7a0": (.reported, Loc("três relatos de uso, o último na 0.3.0", "three working reports, the latest with 0.3.0")),
+    "a7a1": (.reported, Loc("um relato de uso, na 0.3.1", "one working report, with 0.3.1")),
     "46a3": (.reported, Loc("um relato de uso, numa 0.2.2-beta.1 modificada", "one working report, with a modified 0.2.2-beta.1"))]
 private let cpuKnown: [(String, Level, Loc)] = [
     ("i5-13450HX", .recommended, Loc("testado todos os dias", "in daily use")),
@@ -78,14 +79,17 @@ func diagnose() -> Diagnosis {
     // the computer
     add("gpu", Loc("GPU compatível", "Supported GPU"), video.level == .unsupported ? .failure : video.level == .caution || video.level == .experimental ? .warning : .ok, video.reason)
     let major = macMajor(m)
-    add("macos", "macOS", major == 26 ? .ok : major == 15 ? .warning : .failure, "\(m.macOS) (\(m.build))" + (major == 26 ? "" : major == 15 ? Loc(": só dois relatos", ": two reports only") : Loc(": nunca testado", ": never tested")))
+    add("macos", "macOS", major == 26 ? .ok : major == 15 ? .warning : .failure, "\(m.macOS) (\(m.build))" + (major == 26 ? "" : major == 15 ? Loc(": poucos relatos", ": few reports") : Loc(": nunca testado", ": never tested")))
     add("opencore", "OpenCore", m.openCore == nil ? .warning : .ok, m.openCore.map { Loc($0) } ?? Loc("versão não informada (ExposeSensitiveData)", "version not exposed (ExposeSensitiveData)"))
     var csr: UInt32 = 0; _ = csr_get_active_config(&csr)
     add("sip", "SIP", csr & 1 == 1 ? .ok : .failure, Loc(String(format: "0x%x: ", csr)) + (csr & 1 == 1 ? Loc("permite kexts de terceiros", "third party kexts allowed") : Loc("não permite kexts de terceiros", "third party kexts not allowed")))
     let amfiOff = amfiIsOff(args)
     let helper = ["AMFIAnchor", "AMFIPass"].filter(has)
-    add("amfi", "AMFI", amfiOff || !helper.isEmpty ? .ok : .warning, amfiOff ? Loc("desligado por boot-arg", "off, by boot argument") : helper.isEmpty
-        ? Loc("ligado, sem AMFIPass nem AMFIAnchor: o plugin pode não carregar", "on, without AMFIPass or AMFIAnchor: the plugin may not load") : Loc(helper.joined(separator: ", ")))
+    let works = driverWorks()
+    let am = amfiCheck(amfiOff: amfiOff, helpers: helper, anchor: anchorState(registry("AMFIAnchor"))?.install, works: works); add("amfi", "AMFI", am.0, am.1)
+    // the plugin on the disk, also in a start without the driver: that is where a person looks after a black screen
+    if FileManager.default.fileExists(atPath: "/Library/GPUBundles/NVMTLDriverXe.bundle") {
+        let s = signatureCheck(authority: driverAuthority(), amfiOff: amfiOff, key: readKey(), works: works); add("signature", Loc("Assinatura do driver", "Driver signature"), s.0, s.1) }
     let bad = ["WhateverGreen", "WhateverXe", "NootedBlue", "NootedGreen", "XeGuC", "NMXGPU", "NMXAccel"].filter(has)
     add("conflicts", Loc("Kexts em conflito", "Conflicting kexts"), bad.isEmpty ? .ok : .failure, bad.isEmpty ? Loc("nenhum", "none") : Loc(bad.joined(separator: ", ")))
     if has("CpuTopologyRebuild") {

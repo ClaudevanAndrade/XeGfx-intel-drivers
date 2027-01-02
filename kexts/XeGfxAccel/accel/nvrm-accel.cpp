@@ -947,7 +947,7 @@ public:
         if (!fBootFBMap) {
             IODeviceMemory *mem = ifb->getApertureRange(kIOFBSystemAperture);
             if (!mem) { ALOG("boot framebuffer %s: no system aperture", ifb->getName()); return kIOReturnNoMemory; }
-            fBootFBPhys = mem->getPhysicalAddress();
+            fBootFBPhys = mem->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);   // not getPhysicalAddress(): with VT-d on that is a DMA address
             fBootFBMap = mem->map(kIOMapWriteCombineCache);
             mem->release();
             if (!fBootFBMap) { ALOG("boot framebuffer %s: aperture map failed", ifb->getName()); return kIOReturnNoMemory; }
@@ -2006,10 +2006,14 @@ extern struct sysctl_oid sysctl__debug_xeaccel_flip_test, sysctl__debug_xeaccel_
 extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_tile_ok, sysctl__debug_xeaccel_iop_xe_tile_copied;
 extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_flip, sysctl__debug_xeaccel_iop_xe_flip_ok, sysctl__debug_xeaccel_iop_xe_flip_fallback, sysctl__debug_xeaccel_iop_xe_flip_busy, sysctl__debug_xeaccel_iop_xe_flip_us, sysctl__debug_xeaccel_iop_xe_flip_us_max;
 extern struct sysctl_oid sysctl__debug_xeaccel_colour, sysctl__debug_xeaccel_colour_vid, sysctl__debug_xeaccel_colour_err, sysctl__debug_xeaccel_colour_dirty;
+extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_flip_pause, sysctl__debug_xeaccel_iop_xe_flip_pauses, sysctl__debug_xeaccel_iop_xe_flip_pause_late;
+static int gXeFlipPauseOn = 1;   // on by default since 28/12 (G15: 2.7 W less at 60 Hz, none at 120); boot-arg xegfxflippause=0 starts with it off
 static void nvXeFlipHome(IOService *fb);
 static int gIopXeFlip = 1;   // on by default since 032xeflip passed (19/12); boot-arg -xegfxnoflip starts with it off
 static void nvXeVblSysctls(void)
 {
+    { int v = 0; if (PE_parse_boot_argn("xegfxflippause", &v, sizeof v)) gXeFlipPauseOn = v != 0; }
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_pause); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_pauses); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_pause_late);
     { int off = 0; if (PE_parse_boot_argn("-xegfxnoflip", &off, sizeof off)) { gIopXeFlip = 0; ALOG("iop: -xegfxnoflip: Intel panel frames are copied"); } }
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_vblsync);   sysctl_register_oid(&sysctl__debug_xeaccel_iop_copy_us);
     if (!gIopCapBuf) gIopCapBuf = (unsigned *)IOMalloc((size_t)kIopCap * kIopCap * 4);
@@ -2032,6 +2036,7 @@ static void nvXeVblSysctls(void)
 static uint64_t nvXeUs(uint64_t t0) { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns); return ns / 1000; }
 // Waits (at most 25 ms) until the transcoder showing an h-line mode is in vblank. Read-only: TRANSCONF, TRANS_VTOTAL
 // and PIPEDSL of pipes A-D on display version 12 and later; XeGfx leaves the display to the firmware's mode.
+static IOLock *gXeLineLock; static unsigned gXeLineNs; static int gXeLinePipe = -1;   // time per line, measured once per pipe
 static bool nvXeWaitVblank(IOPCIDevice *pci, unsigned h)
 {
     if (!pci) return false;
@@ -2051,7 +2056,7 @@ static bool nvXeWaitVblank(IOPCIDevice *pci, unsigned h)
     const uint64_t t0 = mach_absolute_time();
     // spinning through the last third of every frame kept a core busy about 2.7 ms per frame at 120 Hz. Sleep to a
     // deadline just before the vblank instead and spin only the rest. Time per line is measured once per pipe.
-    static IOLock *lock; static unsigned lineNs; static int linePipe = -1;
+    IOLock *&lock = gXeLineLock; unsigned &lineNs = gXeLineNs; int &linePipe = gXeLinePipe;
     if (!lock) {
         IOLock *l = IOLockAlloc();
         if (l && !OSCompareAndSwapPtr(nullptr, l, &lock)) IOLockFree(l);
@@ -2060,7 +2065,7 @@ static bool nvXeWaitVblank(IOPCIDevice *pci, unsigned h)
         const unsigned l0 = *dsl & 0xfffff; const uint64_t m0 = mach_absolute_time();
         IODelay(300);
         const unsigned l1 = *dsl & 0xfffff; uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - m0, &ns);
-        if (l1 > l0 + 4 && l1 < h) { lineNs = (unsigned)(ns / (l1 - l0)); linePipe = p; ALOG("iop: %u ns per scanline", lineNs); }
+        if (l1 > l0 + 4 && (l1 < h || l0 >= h)) { lineNs = (unsigned)(ns / (l1 - l0)); linePipe = p; ALOG("iop: %u ns per scanline", lineNs); }
     }
     unsigned last = 0;
     uint64_t spun = 0;
@@ -2467,6 +2472,34 @@ static int nvXeFlipEntry(IOSurface *s, unsigned h, unsigned pitch)
     nvXeFlipLog("iop: xe flip: surface %u pitch %u, %u pages at GGTT 0x%llx", id, pitch, n, m.off);
     return k;
 }
+// debug.xeaccel_iop_xe_flip_pause / boot-arg xegfxflippause: a flip armed in the vblank sleeps to the next one in one go (xe_flippause.h)
+static SInt64 gCntXeFlipPause, gCntXeFlipPauseLate;
+#include "xe_flippause.h"
+struct NVXeFlipPauseHw {
+    volatile uint32_t *dsl; IOService *fb;
+    unsigned line() { return *dsl & 0xfffff; }
+    bool live() { return nvXeFlipLive(fb); }
+    void delay(unsigned us) { IODelay(us); }
+    void sleep(uint32_t us)
+    {
+        uint64_t dl; clock_interval_to_deadline(us, kMicrosecondScale, &dl);
+        IOLockLock(gXeLineLock); IOLockSleepDeadline(gXeLineLock, (void *)this, dl, THREAD_UNINT); IOLockUnlock(gXeLineLock);
+    }
+};
+static bool nvXeFlipPause(IOService *fb, unsigned h)
+{
+    const int p = gIopVblPipe;
+    if (!gXeFlipPauseOn || p < 0 || !gXeMmio || !gXeLineLock || gXeLinePipe != p) return false;   // nvXeWaitVblank finds them out
+    volatile uint32_t *r = (volatile uint32_t *)gXeMmio->getVirtualAddress();
+    const uint32_t vt = r[(0x6000C + p * 0x1000) / 4];
+    if ((vt & 0xffff) + 1 != h) return false;
+    NVXeFlipPauseHw hw = { &r[(0x70000 + p * 0x1000) / 4], fb };
+    unsigned slept, late;
+    const bool live = xe_flippause(hw, h, (vt >> 16) + 1, gXeLineNs, slept, late);
+    if (slept) OSAddAtomic64(1, &gCntXeFlipPause);
+    if (late) OSAddAtomic64(1, &gCntXeFlipPauseLate);
+    return live;
+}
 // 0: on the panel; 1: not shown (the composite never finished, the panel keeps its picture); 2: copy it
 static int nvXeFlipFrame(void)
 {
@@ -2496,9 +2529,10 @@ static int nvXeFlipFrame(void)
     if (x) OSAddAtomic64(1, &gCntXeTileFlip); else nvXeTileShown(fb, s, h, pitch);
     if (gXeFlipFront != k) { gXeFlipPrev = gXeFlipFront; gXeFlipFront = k; }
     // the SURF write latches at the next vblank: sleep to it, then poll the live address briefly, then by the ms
-    OSAddAtomic64(1, nvXeWaitVblank(a->fPCI, a->fPanelLines ? a->fPanelLines : h) ? &gCntIopVblHit : &gCntIopVblMiss);
-    bool live = false;
-    for (unsigned i = 0; i < 100 && !(live = nvXeFlipLive(fb)); i++) IODelay(20);
+    const unsigned lines = a->fPanelLines ? a->fPanelLines : h;
+    bool live = nvXeFlipPause(fb, lines);
+    OSAddAtomic64(1, live || nvXeWaitVblank(a->fPCI, lines) ? &gCntIopVblHit : &gCntIopVblMiss);
+    for (unsigned i = 0; !live && i < 100 && !(live = nvXeFlipLive(fb)); i++) IODelay(20);
     for (unsigned i = 0; i < 50 && !live; i++) { IOSleep(1); live = nvXeFlipLive(fb); }
     gXeFlipUs = (int)nvXeUs(t0);
     if (gXeFlipUs > gXeFlipUsMax) gXeFlipUsMax = gXeFlipUs;
@@ -2527,6 +2561,9 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_flip_fallback, CTLFLAG_RD | CTLFLAG
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_flip_busy, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeFlipBusy, "flips not live after 50 ms, or found still landing");
 SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_flip_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeFlipUs, 0, "last flip, arm to PLANE_SURFLIVE, us");
 SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_flip_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeFlipUsMax, 0, "longest flip, us (write 0 to reset)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_flip_pause, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeFlipPauseOn, 0, "1 (default) = a flip armed in the vblank sleeps to the next one in one go, 0 = polled (boot-arg xegfxflippause=0)");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_flip_pauses, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeFlipPause, "flips that slept through the rest of a vblank");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_flip_pause_late, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeFlipPauseLate, "of those, how many woke with the frame already on the panel");
 // Colour the display pipe is asked to apply (it is only asked when XeGfxAGDC announces the stages: xegfxagdc_colour).
 // Dirty bits: 0x20 linearization, 0x40 matrix, 0x80 gamma, 0x200 and 0x400 the same two tables in a newer form that is
 // counted, not applied. Runs on the pipe's work loop, before the frame of the same transaction.

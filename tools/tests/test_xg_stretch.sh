@@ -5,7 +5,7 @@ set -euo pipefail
 R="$(cd "$(dirname "$0")/../.." && pwd)"; T=$(mktemp -d); trap 'rm -r "$T"' EXIT
 awk '/^#ifdef __FreeBSD__$/&&!p{h=1; next} h&&/^void shmem_sg_free_table/{p=1; print "#ifdef __FreeBSD__"} {h=0} /^static int shmem_get_pages/{exit} p{print}' \
     "$R/xkpi/src/i915/i915_gem_shmem.c" > "$T/laco.h"
-grep -q '^int shmem_sg_alloc_table' "$T/laco.h" && grep -q 'xg_vm_obj_stretch' "$T/laco.h"
+grep -q '^int shmem_sg_alloc_table' "$T/laco.h" && grep -q 'xg_vm_obj_stretches' "$T/laco.h"
 F="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -I$T"
 cc ${F/-O1/-O2} "$R/g15/teste_trechos.c" -o "$T/o"
 cc $F -fsanitize=address,undefined -fno-sanitize-recover=all "$R/g15/teste_trechos.c" -o "$T/a" & cc $F -fsanitize=thread "$R/g15/teste_trechos.c" -o "$T/t" & wait

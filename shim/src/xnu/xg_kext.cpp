@@ -315,7 +315,7 @@ xg_probe(void)
 		IODeviceMemory *m = gpu->getDeviceMemoryWithRegister((UInt8)(kIOPCIConfigBaseAddress0 + bar * 8));
 		char k[16];
 		snprintf(k, sizeof(k), "bar%d-base", bar * 2);
-		xg_put(d, k, m ? m->getPhysicalAddress() : 0, 64);
+		xg_put(d, k, m ? m->getPhysicalSegment(0, NULL, kIOMemoryMapperNone) : 0, 64);
 		snprintf(k, sizeof(k), "bar%d-size", bar * 2);
 		xg_put(d, k, m ? m->getLength() : 0, 64);
 	}
@@ -476,6 +476,8 @@ xg_accel_claim(void)
 		int on = 1;
 		PE_parse_boot_argn("xegfxpm", &on, sizeof(on));
 		gPmOn = on == 1 || on == 2 ? on : 0;
+		if (PE_parse_boot_argn("xegfxrevive", &on, sizeof(on)) && on >= 0 && on <= 100)
+			xg_revive_max = on;
 	}
 	if (gPmOn > 0 && !xg_power_start(gpu))
 		IOLog("XeGfx: sleep: could not join the power tree\n");
@@ -1336,7 +1338,8 @@ xegfx_pm_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 	return 0;
 }
 /* the whole way down and up while awake: 1 as in a sleep that keeps the GPU's state, 2 with the GPU reset in between, as
- * in one that cuts its power. The desktop stands still for the time it takes. */
+ * in one that cuts its power. The desktop stands still for the time it takes. 3 gives the GPU up, as i915 does after a reset
+ * that failed: WindowServer and the apps lose it, and it should be back by itself (debug.xegfx_revive). */
 static int
 xegfx_pm_test_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
@@ -1345,11 +1348,13 @@ xegfx_pm_test_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 
 	if (err || !req->newptr)
 		return err;
-	if (v < 1 || v > 2 || gRunning || gStage < 7)
+	if (v < 1 || v > 3 || gRunning || gStage < 7)
 		return EINVAL;
 	xg_td_in in(XG_TD_MUST);
 	if (xg_i915_pm_down())
 		return EBUSY;
+	if (v == 3)
+		return xg_i915_wedge() ? EIO : 0;
 	int rc = xg_i915_pm_suspend(v == 2);
 	if (rc == 0) {
 		IOSleep(100);
@@ -1369,7 +1374,9 @@ xegfx_pm_info_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_sysctl, "I",
     "1: the GPU is taken down before a sleep and brought up after it; 2: its PCI function also goes to D3; 0: neither (default 1; boot-arg xegfxpm)");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_test_sysctl, "I",
-    "test while awake: the GPU down and up, 1 with its state kept, 2 with a reset in between");
+    "test while awake: the GPU down and up, 1 with its state kept, 2 with a reset in between; 3: give it up, ends the session");
+SYSCTL_INT(_debug, OID_AUTO, xegfx_revive, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_revive_max, 0,
+    "times in ten minutes a GPU that i915 gave up on is started again (0 = never)");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_info_sysctl, "A",
     "how the last way down and up went");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_mem, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_mem_sysctl, "A",
@@ -1400,16 +1407,16 @@ xegfx_pages_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 	static const char *const name[XG_PG_N] = {"vp_shmem", "vp_userptr", "vp_other", "up_hold", "up_sg",
 	    "hold_iokit", "hold_runs", "obj_alloc", "run_free", "pool_take", "pool_zero", "pool_new",
 	    "chunk_direct", "page_single", "hold_segs", "hold_block", "sg_table", "sg_pages", "sg_shrink", "sg_trim",
-	    "sg_map", "sg_free", "obj_free", "pool_dirty", "pool_wait"};
+	    "sg_map", "sg_free", "obj_free", "pool_dirty"};
 	const int size = 4096;
 	char *b = (char *)IOMalloc(size);
 	int mb, err;
 	unsigned long clean, dirty;
 
 	xg_vm_pool_info(&mb, &clean, &dirty);
-	int n = snprintf(b, size, "chunk %d pool_mb %d clean_pages %lu dirty_pages %lu stretch %d dry %d kpages %d keep_mb %d kept_maps %u made %lu back %lu over %lu other %lu", xg_vm_chunk, mb,
-	    clean, dirty, xg_vm_stretch, xg_vm_dry, xg_vm_kpages, xg_vm_keep, xg_vm_kept_n, xg_vm_kept_made, xg_vm_kept_back, xg_vm_kept_over,
-	    xg_vm_kept_other);
+	int n = snprintf(b, size, "chunk %d pool_mb %d clean_pages %lu dirty_pages %lu stretch %d kpages %d kept_maps %u made %lu back %lu over %lu other %lu loose %d made %lu parts %lu", xg_vm_chunk, mb,
+	    clean, dirty, xg_vm_stretch, xg_vm_kpages, xg_vm_kept_n, xg_vm_kept_made, xg_vm_kept_back, xg_vm_kept_over,
+	    xg_vm_kept_other, xg_vm_loose, xg_vm_loose_made, xg_vm_loose_parts);
 
 	for (int i = 0; i < XG_PG_N && n < size; i++)
 		n += snprintf(b + n, size - n, " | %s calls %llu us %llu pages %llu slow %llu max %llu of %llu", name[i],
@@ -1421,6 +1428,17 @@ xegfx_pages_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 }
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pages, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_pages_sysctl,
     "A", "page cost per kind of GEM object: calls, us, pages, calls over 4 ms, longest us and the pages of that call");
+static int
+xegfx_copies_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+	char b[192];
+
+	snprintf(b, sizeof(b), "alone %d now %u kb %llu made %llu back %llu", xg_vm_alone, xg_vm_left_n, xg_vm_left_bytes >> 10,
+	    xg_vm_left_made, xg_vm_left_back);
+	return SYSCTL_OUT(req, b, strlen(b) + 1);
+}
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_copies, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_copies_sysctl,
+    "A", "GPU memory another process still used when its owner ended: kept now, in all, given back (alone -1: not counted)");
 static int
 xegfx_threads_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
@@ -1459,6 +1477,32 @@ xegfx_vm_pool_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *re
 }
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_vm_pool, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
     xegfx_vm_pool_sysctl, "I", "MB of zeroed GEM page chunks kept ready off the frame path (needs xegfx_vm_chunk; 0 = off, -1 = by the desktop's size)");
+static int
+xegfx_vm_loose_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+	int on = xg_vm_loose, err;
+
+	if ((err = sysctl_handle_int(oidp, &on, 0, req)) != 0 || req->newptr == USER_ADDR_NULL)
+		return err;
+	xg_td_in in(XG_TD_MUST);
+	return xg_vm_loose_set(on);
+}
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_vm_loose, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
+    xegfx_vm_loose_sysctl, "I", "1 = the pages of a chunk come from anywhere in memory, with no contiguous search (off by default)");
+static int
+xegfx_vm_trace_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+	int on = xg_vm_trace, err;
+
+	if ((err = sysctl_handle_int(oidp, &on, 0, req)) != 0 || req->newptr == USER_ADDR_NULL)
+		return err;
+	xg_td_in in(XG_TD_MUST);
+	return xg_vm_trace_set(on);
+}
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_vm_trace, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_vm_trace_sysctl, "I",
+    "a test for issue 32: 1 = memory given back is held for 10 s and a late write to it goes to the log; 2 = make one on purpose");
+SYSCTL_ULONG(_debug, OID_AUTO, xegfx_vm_trace_bad, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_vm_trace_bad, "blocks of memory written to after they were given back");
+SYSCTL_ULONG(_debug, OID_AUTO, xegfx_vm_trace_seen, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_vm_trace_seen, "blocks of memory held and looked at");
 SYSCTL_INT(_debug, OID_AUTO, xegfx_vm_guard, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_guard, 0,
     "1 = no contiguous memory search inside a frame when the pool is empty, and an earlier refill");
 SYSCTL_INT(_debug, OID_AUTO, xegfx_hold_block, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_hold_block, 0,
@@ -1477,26 +1521,12 @@ xegfx_vm_kpages_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *
 }
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_vm_kpages, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
     xegfx_vm_kpages_sysctl, "I", "freed single pages of kernel memory kept for the next list of a picture's pages (0 = none; 256 by default, up to 512)");
-static int
-xegfx_vm_keep_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
-{
-	int mb = xg_vm_keep, err;
-
-	if ((err = sysctl_handle_int(oidp, &mb, 0, req)) != 0 || req->newptr == USER_ADDR_NULL)
-		return err;
-	xg_td_in in(XG_TD_MUST);
-	return xg_vm_keep_set(mb);
-}
-SYSCTL_PROC(_debug, OID_AUTO, xegfx_vm_keep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
-    xegfx_vm_keep_sysctl, "I", "MB of freed picture memory kept above the pool for the next picture, for about 10 s (0 = none, the default)");
 SYSCTL_INT(_debug, OID_AUTO, xegfx_aging, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_aging_fair, 0,
     "1 = a waiting GPU context goes up a priority band by the time without service (default); 0 = by the age of its request");
 SYSCTL_QUAD(_debug, OID_AUTO, xegfx_aging_raised, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_aging_raised,
     "GPU requests that went up a priority band");
 SYSCTL_QUAD(_debug, OID_AUTO, xegfx_aging_spared, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_aging_spared,
     "looks at an old request whose context was being served, and stayed in its band");
-SYSCTL_INT(_debug, OID_AUTO, xegfx_vm_dry, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_dry, 0,
-    "1 = when the pool of ready pages is empty, zero a freed chunk or wait up to 0.2 ms for a new one, not page by page (off by default)");
 /* </wtl> */
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_fd, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_fd_sysctl, "A",
     "XeGfx node instances by state and the fd lock holder");
@@ -1505,6 +1535,8 @@ SYSCTL_INT(_debug, OID_AUTO, xegfx_progress, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_pr
 SYSCTL_INT(_debug, OID_AUTO, xegfx_wdog, CTLFLAG_RW | CTLFLAG_LOCKED, &gWdog, 0, "stage stall panic, seconds");
 SYSCTL_INT(_debug, OID_AUTO, xegfx_userptr_ro, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_userptr_ro_count, 0,
     "userptr objects held read-only (I-123)");
+SYSCTL_INT(_debug, OID_AUTO, xegfx_userptr_gone, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_userptr_gone_count, 0,
+    "no-copy buffers whose memory was unmapped before the GPU saw it (issues 35, 54)");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_hold, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_hold_sysctl,
     "I", "panic unless reset to 0 within this many seconds (0 disarms)");
 static int xegfx_log_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *);
@@ -1516,13 +1548,13 @@ SYSCTL_STRING(_debug, OID_AUTO, xegfx_env, CTLFLAG_RW | CTLFLAG_LOCKED, xg_env, 
 static struct sysctl_oid *const gOids[] = {
 	&sysctl__debug_xegfx_stage, &sysctl__debug_xegfx_results, &sysctl__debug_xegfx_fd, &sysctl__debug_xegfx_mem, &sysctl__debug_xegfx_running,
 	&sysctl__debug_xegfx_progress, &sysctl__debug_xegfx_wdog, &sysctl__debug_xegfx_env, &sysctl__debug_xegfx_log,
-	&sysctl__debug_xegfx_hold, &sysctl__debug_xegfx_userptr_ro,
+	&sysctl__debug_xegfx_hold, &sysctl__debug_xegfx_userptr_ro, &sysctl__debug_xegfx_userptr_gone,
 	&sysctl__debug_xegfx_stress,
 	&sysctl__debug_xegfx_trace,
 	&sysctl__debug_xegfx_spin,
 	&sysctl__debug_xegfx_eb,
-	&sysctl__debug_xegfx_pages, &sysctl__debug_xegfx_threads, &sysctl__debug_xegfx_vm_chunk, &sysctl__debug_xegfx_vm_pool, &sysctl__debug_xegfx_vm_guard, &sysctl__debug_xegfx_vm_dry, &sysctl__debug_xegfx_vm_keep, &sysctl__debug_xegfx_aging, &sysctl__debug_xegfx_aging_raised, &sysctl__debug_xegfx_aging_spared, &sysctl__debug_xegfx_vm_kpages, &sysctl__debug_xegfx_hold_block, &sysctl__debug_xegfx_vm_stretch,
-	&sysctl__debug_xegfx_pm, &sysctl__debug_xegfx_pm_test, &sysctl__debug_xegfx_pm_info,
+	&sysctl__debug_xegfx_pages, &sysctl__debug_xegfx_copies, &sysctl__debug_xegfx_threads, &sysctl__debug_xegfx_vm_chunk, &sysctl__debug_xegfx_vm_pool, &sysctl__debug_xegfx_vm_loose, &sysctl__debug_xegfx_vm_trace, &sysctl__debug_xegfx_vm_trace_bad, &sysctl__debug_xegfx_vm_trace_seen, &sysctl__debug_xegfx_vm_guard, &sysctl__debug_xegfx_aging, &sysctl__debug_xegfx_aging_raised, &sysctl__debug_xegfx_aging_spared, &sysctl__debug_xegfx_vm_kpages, &sysctl__debug_xegfx_hold_block, &sysctl__debug_xegfx_vm_stretch,
+	&sysctl__debug_xegfx_pm, &sysctl__debug_xegfx_pm_test, &sysctl__debug_xegfx_pm_info, &sysctl__debug_xegfx_revive,
 	&sysctl__debug_xegfx_busy, &sysctl__debug_xegfx_freq, &sysctl__debug_xegfx_freq_min, &sysctl__debug_xegfx_freq_max, &sysctl__debug_xegfx_freq_boost,
 };
 

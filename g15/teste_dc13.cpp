@@ -4,7 +4,7 @@
 #include <vector>
 #include "../kexts/XeGfxIntelFB/xifb_dc13.h"
 struct Gpu {
-    std::map<uint32_t, uint32_t> r; int bad = 0; uint32_t stuck = 0, forced = 0; bool phyLoss = false; uint32_t dc9Max = 0;
+    std::map<uint32_t, uint32_t> r; int bad = 0; uint32_t stuck = 0, forced = 0; bool phyLoss = false, pll = true; uint32_t dc9Max = 0;
     std::vector<uint32_t> wells;                                    // order in which wells changed: index, +100 when off
     static constexpr int idx[6] = { 0, 1, 5, 6, 7, 8 };
     bool on(int i) { return r[0x45404] & (1u << 2 * i); }
@@ -16,7 +16,9 @@ struct Gpu {
         if (a == 0x4438c || a == 0x45008 || a == 0x44fe8 || a == 0x44300 || a == 0x44304 || a == 0x4421c || a == 0x46000 || a == 0x45130 || a == 0x45134) return 0;
         return -1;
     }
-    uint32_t rd(uint32_t a) { const int h = home(a); if (h >= 0 && !on(h)) { bad++; printf("   read of %x with its well off\n", a); return 0; } return r[a]; }
+    // does transcoder A start frames: by itself, or on the CMTG's signal where it follows it
+    bool runs() { return !(r[0x60404] & 8) || (r[0x6fa88] >> 31); }
+    uint32_t rd(uint32_t a) { if (a == 0x6fa88 && !pll) { bad++; printf("   read of the CMTG without its clock\n"); } const int h = home(a); if (h >= 0 && !on(h)) { bad++; printf("   read of %x with its well off\n", a); return 0; } return r[a]; }
     void settle() {
         const uint32_t req = (r[0x45404] | r[0x45400] | forced);
         for (int k = 0; k < 6; k++) { const int i = idx[k]; const bool want = (req & (2u << 2 * i)) && !(stuck & (1u << i));
@@ -102,5 +104,19 @@ int main() {
       all &= ok("  restore on, nothing lost: nothing written to it", !d.err && !d.phyLost && !g.bad && same(was, g)); }
     { Gpu g = latitude(); XifbDc13 d = {}; XifbPhy p = {}; XifbPwrSeq s = {}; xifbPhySave(g, p); xifbSeqSave(g, s, 0); xifbDc13Down(g, d, true); g.r[0x1628a0] ^= 1u << 29; g.r[0xc7208] = 0; const uint32_t v = g.r[0x1628a0]; xifbDc13Up(g, d, &p, &s);
       all &= ok("  restore on, COMP_INIT kept: another field that moved is left, no error", !d.err && !d.phyLost && !g.bad && g.r[0x1628a0] == v); }
+    // issue 39: the firmware's transcoder A follows the CMTG, which S3 stops
+    { Gpu g = latitude(); g.r[0x60404] = 0x108; g.r[0x6fa88] = 0x80800000; const Gpu boot = g; XifbDc13 d = {};
+      xifbDc13Down(g, d, true); g.r[0x6fa88] = 0; xifbDc13Up(g, d); xifbDc13Pipe(g, d);
+      all &= ok("CMTG stopped by the sleep: the settings alone bring no picture", !g.runs());
+      const uint32_t was = xifbCmtgLeave(g);
+      all &= ok("  the transcoder leaves it, and nothing else of the register changes", g.runs() && was == 0x108 && g.r[0x60404] == 0x100 && !g.r[0x6fa88] && !g.bad);
+      all &= ok("  asked again: nothing to do", !xifbCmtgLeave(g) && g.r[0x60404] == 0x100);
+      xifbDc13Down(g, d, true); xifbDc13Up(g, d); xifbDc13Pipe(g, d);
+      all &= ok("  and the next sleep does not bring it back", g.runs() && !xifbCmtgLeave(g) && g.r[0x60404] == 0x100 && !g.bad);
+      g = boot; d = {}; xifbDc13Down(g, d, true); xifbDc13Up(g, d); xifbDc13Pipe(g, d);
+      all &= ok("a CMTG that still runs is left alone", !xifbCmtgLeave(g) && g.runs() && g.r[0x60404] == 0x108 && g.r[0x6fa88] == 0x80800000 && !g.bad); }
+    { Gpu g = latitude(); g.r[0x60404] = 0x100; g.pll = false; Gpu was = g;
+      all &= ok("a transcoder with its own timing: nothing written, the CMTG not even read", !xifbCmtgLeave(g) && raw(was, g) && !g.bad);
+      g.r[0x60404] = ~0u; all &= ok("a register that does not answer: left alone", !xifbCmtgLeave(g) && g.r[0x60404] == ~0u && !g.bad); }
     puts(all ? "all ok" : "FAILED"); return !all;
 }

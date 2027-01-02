@@ -6,8 +6,8 @@
    The memory is always bound as a storage buffer, never reached by its address: Mesa gives a buffer over a surface's pages the cache
    rule of the surface (not kept in the last level cache, which the display does not read), and an address the rule of ordinary memory.
 
-   Off by default. Bits of the second number in xe-live, for every process: 2048 buffer to buffer, 4096 tiled image to a surface or a buffer.
-   WindowServer re-reads them every 250 ms, the others read them once. NVMTL_FAST_COPY=0 to 3 (1 buffers, 2 surfaces) for one process. */
+   On in every process unless xe-live says 0 (WindowServer re-reads it, the others read it once). NVMTL_FAST_COPY=0 to 3 (1 buffers,
+   2 surfaces) for one process. */
 #include "xg_copy_spv.h"
 enum { XG_COPY_BUFFERS = 1, XG_COPY_SURFACES = 2 };
 static struct { VkDescriptorSetLayout set; VkPipelineLayout layout; VkPipeline pipe[4]; int bad; } g_xgc[2];   // buffer to buffer, image to linear memory
@@ -16,13 +16,12 @@ static pthread_mutex_t g_xgc_lock = PTHREAD_MUTEX_INITIALIZER;
 static int xg_copy_on(int what)
 {
     static int env = -1, ws, file;   // env: what the variable asks for + 1, 0 without it
-    extern unsigned nvmtl_xe_live_second(void), nvmtl_xe_live2_raw(void);   // NVMTLObjects.m
-    if (!g_xgc_push) return 0;
+    if (!g_xgc_push || nvmtl_vk_vendor() != 0x8086) return 0;
     if (env < 0) {
-        ws = getprogname() && !strcmp(getprogname(), "WindowServer"); if (!ws) file = (int)(nvmtl_xe_live_second() >> 11 & 3u);
+        ws = getprogname() && !strcmp(getprogname(), "WindowServer"); if (!ws) file = nvmtl_xe_on_start() ? 3 : 0;
         const char *e = getenv("NVMTL_FAST_COPY"); env = e && e[0] >= '0' && e[0] <= '3' ? e[0] - '0' + 1 : 0;
     }
-    return ((env ? env - 1 : ws ? (int)(nvmtl_xe_live2_raw() >> 11 & 3u) : file) & what) != 0;
+    return ((env ? env - 1 : ws ? (nvmtl_xe_on() ? 3 : 0) : file) & what) != 0;
 }
 
 static VkPipeline xg_copy_pipe(int image, uint32_t order)

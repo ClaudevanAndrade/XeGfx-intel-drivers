@@ -1,9 +1,10 @@
 #!/bin/bash
 # g15/guarda.sh (the start guards of GC6 and of XeGfx), run whole, in pretended time and with a pretended NVRM and NVRAM. Nothing on this machine is asked or changed.
+# All of it at once is some 1000 processes a second, and the screen stutters. ONLY=<part of a name>: just those cases, one after the other. GUARD=<file>: another guard.
 set -u
 R=$(cd "$(dirname "$0")/../.." && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; mkdir "$T/bin"; N=0
 stub() { printf '#!/bin/bash\nnow=$(<"$W/now")\n%s\n' "$2" > "$T/bin/$1"; chmod 755 "$T/bin/$1"; }   # W: the folder of one case
-stub sysctl 'case "$2" in kern.bootargs) cat "$W/args";; debug.xeaccel_iop_ok) echo 900;; debug.xegfx_log) [ ! -f "$W/hang" ] || [ "$now" -lt "$(<"$W/hang")" ] || echo "GPU HANG";; esac'
+stub sysctl 'case "$2" in kern.bootargs) cat "$W/args";; debug.xeaccel_iop_ok) [ ! -f "$W/still" ] || [ "$now" -lt "$(<"$W/still")" ] || now=$(<"$W/still"); echo $((900 + now * 30));; debug.xegfx_log) [ ! -f "$W/hang" ] || for h in $(<"$W/hang"); do [ "$now" -lt "$h" ] || echo "GPU HANG: in xnu [$h]"; done | if [ -f "$W/drop" ] && [ "$now" -ge "$(<"$W/drop")" ]; then tail -1; else cat; fi;; esac'
 stub pgrep '[ ! -f "$W/gone" ] || [ "$now" -lt "$(cat "$W/gone")" ] || exit 1; [ -f "$W/restless" ] && echo "$now" || { [ "$now" -ge 10 ] && echo 77; }'   # WindowServer appears at 10 s; restless: another one at each look
 stub nvram 'case "$1" in xeintelfb-starts=*) echo "$now" >> "$W/pwrites"; echo "${1#*=}" > "$W/pcount";; xeintelfb-starts) [ -f "$W/pcount" ] && printf "xeintelfb-starts\t%s\n" "$(<"$W/pcount")";; xegfx-boot-starts=*) echo "$now" >> "$W/xwrites"; [ -f "$W/readonly" ] || echo "${1#*=}" > "$W/xcount";; xegfx-boot-starts) [ -f "$W/xcount" ] && printf "xegfx-boot-starts\t%s\n" "$(<"$W/xcount")";; nvrm-gc6-starts=*) echo "$now" >> "$W/writes"; echo "${1#*=}" > "$W/count";; nvrm-gc6-starts) [ -f "$W/count" ] && printf "nvrm-gc6-starts\t%s\n" "$(<"$W/count")";; esac'
 # the status file has lines "<from second> <the dictionary>"; the last one that applies is shown as ioreg shows it
@@ -11,7 +12,7 @@ stub ioreg 'case "$*" in *NVRMGC6Status*) awk -v n="$now" "\$1<=n{l=\$0} END{sub
 for c in kmutil dmesg launchctl sync; do stub $c :; done
 # only its folder and its clock are replaced: a sleep moves the time on, and at the second in "end" the Mac is gone
 sed -e "s#^export PATH=.*#export PATH=$T/bin:/usr/bin:/bin:/usr/sbin:/sbin; tick() { SECONDS=\$((SECONDS + \$1)); echo \$SECONDS > \$W/now; if [ -f \$W/term ] \&\& [ \$SECONDS -ge \$(<\$W/term) ]; then rm \$W/term; kill -TERM \$\$; fi; [ \$SECONDS -lt \$(<\$W/end) ] || kill -9 \$\$; }#" \
-    -e "s#/Library/XeGfx-G15#\$W/lib#g" -e 's/seq 1 720/seq 1 60/' -e 's/^nap() .*/nap() { tick "$1"; }/' "$R/g15/guarda.sh" > "$T/guarda.sh"
+    -e "s#/Library/XeGfx-G15#\$W/lib#g" -e 's/seq 1 720/seq 1 60/' -e 's/^nap() .*/nap() { tick "$1"; }/' "${GUARD:-$R/g15/guarda.sh}" > "$T/guarda.sh"
 grep -q '^nap() { tick' "$T/guarda.sh" && ! grep -q '^[^#]*sleep' "$T/guarda.sh" || { echo "the clock was not replaced"; exit 1; }
 st() { echo "$1 \"Wanted\"=Yes,\"State\"=\"$2\",\"Cut\"=\"yes\",\"CutWhy\"=\"\",\"CutNow\"=No,\"Entries\"=$3,\"Exits\"=$4,\"Failures\"=0,\"Cuts\"=$3,\"CutBusy\"=0,\"BackMs\"=1200,\"HeldOff\"=${5:-No},\"Why\"=\"\""; }
 # one <name> <when it was confirmed: a-b seconds, or never> <boot args> <count before> <end> <flags...>
@@ -21,7 +22,9 @@ one() { local name=$1 want=$2 args=$3 got ok=; echo 0 > "$W/now"; echo "$3" > "$
   case $want in never|nothing) [ -z "$got" ] && ok=1;; *) [ "$(echo $got | wc -w)" -eq 1 ] && [ $got -ge "${want%-*}" ] && [ $got -le "${want#*-}" ] && [ "$(<"$W/count")" = %00 ] && ok=1;; esac
   [ "$want" = nothing ] && [ -e "$W/lib/logs" ] && ok=
   if [ -n "$ok" ] && [ ! -s "$W/out" ]; then echo "ok: [$args] $name"; else echo "BAD: [$args] $name: written at '$got', expected $want; $(head -3 "$W/out")"; fi; }
-t() { N=$((N + 1)); export W=$T/$(printf %03d $N); mkdir "$W"; cat > "$W/status"; one "$@" > "$W/said" 2>&1 & }   # the status comes on stdin
+# a case that ONLY leaves out is not counted; with it, each case ends before the next
+skip() { [[ "$1" != *"${ONLY:-}"* ]]; }
+t() { ! skip "$1" || return 0; N=$((N + 1)); export W=$T/$(printf %03d $N); mkdir "$W"; cat > "$W/status"; one "$@" > "$W/said" 2>&1 & [ -z "${ONLY:-}" ] || wait; }   # the status comes on stdin
 awake() { st 0 active 0 0; }; asleep() { awake; st 100 gc6 1 0; }; cycle() { asleep; st 130 active 1 1; }; lost() { awake; st 40 lost 2 1; }; held() { st 0 off 0 0 Yes; }
 for a in "nvrmgc6=1" "-xegfxteste xegfxboot=1 nvrmgc6=1" "nvrmgc6=2"; do
   t "in and back once" 130-140 "$a" %01 1500 < <(cycle)
@@ -62,7 +65,7 @@ xone() { local name=$1 want=$2 got ok=; echo 0 > "$W/now"; echo "${ARGS:--xegfxt
   [ ! -f "$W/says" ] || cat "$W"/lib/logs/*/guarda.log | grep -E '[0-9] (NAO )?CONFIRMADO' | grep -q "^[^ ]* $(<"$W/says")" || { ok=; got="$got, the log says $(cat "$W"/lib/logs/*/guarda.log | grep CONFIRMADO)"; }
   [ ! -f "$W/panel" ] || [ "$(<"$W/panel")" = "$(<"$W/pcount") $(cat "$W/pwrites" 2>/dev/null | wc -l | tr -d ' ')" ] || { ok=; got="$got, the display's count $(<"$W/pcount")"; }
   if [ -n "$ok" ] && [ ! -s "$W/out" ]; then echo "ok: [XeGfx] $name"; else echo "BAD: [XeGfx] $name: written at '$got', expected $want; $(head -3 "$W/out")"; fi; }
-x() { N=$((N + 1)); export W=$T/$(printf %03d $N); mkdir "$W"; xone "$@" > "$W/said" 2>&1 & }
+x() { ! skip "$1" || return 0; N=$((N + 1)); export W=$T/$(printf %03d $N); mkdir "$W"; xone "$@" > "$W/said" 2>&1 & [ -z "${ONLY:-}" ] || wait; }
 x "three minutes of desktop" 190-215 %01 250
 x "restarted in order a minute after the start" 60-70 %01 250 term=60
 x "restarted in order after one look at the desktop" never %01 250 term=17
@@ -72,6 +75,14 @@ x "the desktop gone for more than a minute" never %01 250 gone=60 term=140
 x "hangs, or loses power, after a minute" never %01 65
 x "the GPU hung, then restarted in order" never %01 250 hang=70 term=80
 x "the GPU hung before the desktop was up for long" never %01 250 hang=20 term=100
+# a hang that passed (a damaged video, 30/12) starts the three minutes again, and the GPU must draw after it; one that is gone never does
+x "the GPU hung and came back" 250-275 %01 300 hang=70
+x "the GPU hung twice and came back" 240-265 %01 300 "hang=20 60"
+x "the GPU hung twice, and the log drops the first" 240-265 %01 300 "hang=20 60" drop=100
+x "the GPU hung and draws no more" never %01 300 hang=70 still=70
+x "the GPU hung and draws no more, restarted in order" never %01 300 hang=70 still=70 term=280
+x "the GPU hung again and again" never %01 300 "hang=40 100 160 220 280"
+x "the GPU hung after the start was confirmed" 190-215 %01 300 hang=225
 x "WindowServer keeps dying, restarted in order" never %01 250 restless term=100
 x "confirmed already, then restarted" never %00 100 term=60
 x "with the probes off" 190-215 %01 250 probe
@@ -95,8 +106,8 @@ x "display: it stays when the Mac hangs" never %01 65 pcount=%01 "panel=%01 0"
 x "display: it stays when the GPU hung" never %01 250 hang=70 term=80 pcount=%01 "panel=%01 0"
 # in real time: a shutdown does not wait for the pause between two looks
 real() { export W=$T/real; mkdir "$W"; awake > "$W/status"; echo 30 > "$W/now"; echo "nvrmgc6=1" > "$W/args"; echo %01 > "$W/count"; mkdir "$W/lib"
-  sed -e "s#^export PATH=.*#export PATH=$T/bin:/usr/bin:/bin:/usr/sbin:/sbin#" -e "s#/Library/XeGfx-G15#$W/lib#g" "$R/g15/guarda.sh" > "$W/guarda.sh"
+  sed -e "s#^export PATH=.*#export PATH=$T/bin:/usr/bin:/bin:/usr/sbin:/sbin#" -e "s#/Library/XeGfx-G15#$W/lib#g" "${GUARD:-$R/g15/guarda.sh}" > "$W/guarda.sh"
   bash "$W/guarda.sh" > "$W/out" 2>&1 & local p=$! i; for i in $(seq 50); do [ -s "$W"/lib/logs/*/guarda.log ] && break; sleep 0.1; done; sleep 0.7; kill -TERM $p
   for i in $(seq 20); do kill -0 $p 2>/dev/null || { echo "ok: ends at once when the Mac shuts down"; return; }; sleep 0.1; done; echo "BAD: still there 2 s after SIGTERM"; kill -9 $p; }
-N=$((N + 1)); mkdir "$T/0real"; real > "$T/0real/said" 2>/dev/null &
+skip "real time" || { N=$((N + 1)); mkdir "$T/0real"; }; skip "real time" || real > "$T/0real/said" 2>/dev/null &
 wait; cat "$T"/[0-9]*/said; n=$(cat "$T"/[0-9]*/said | grep -c '^ok'); [ "$n" = "$N" ] && echo "all ok ($n)"; [ "$n" = "$N" ]

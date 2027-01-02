@@ -30,8 +30,14 @@ func installedDriver() -> Installed {
 }
 func readVersion(_ s: String) -> Installed {
     let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-    return t.range(of: "^v[0-9]+(\\.[0-9]+)+(-[0-9]+)?$", options: .regularExpression) != nil ? .release(String(t.dropFirst())) : .build(t) }
-func isNewer(_ a: String, than b: String) -> Bool { a.compare(b, options: .numeric) == .orderedDescending }
+    return t.range(of: "^v[0-9]+(\\.[0-9]+)+(-[0-9]+|-beta\\.[0-9]+)?$", options: .regularExpression) != nil ? .release(String(t.dropFirst())) : .build(t) }
+// 0.3.2-beta.2 comes before 0.3.2, and 0.2.1-2 after 0.2.1
+func isNewer(_ a: String, than b: String) -> Bool {
+    func cut(_ v: String) -> (String, String) { let i = v.firstIndex(of: "-") ?? v.endIndex; return (String(v[..<i]), String(v[i...])) }
+    func rank(_ s: String) -> Int { s.isEmpty ? 1 : s.dropFirst().first!.isNumber ? 2 : 0 }
+    let x = cut(a), y = cut(b), n = x.0.compare(y.0, options: .numeric); if n != .orderedSame { return n == .orderedDescending }
+    return rank(x.1) != rank(y.1) ? rank(x.1) > rank(y.1) : x.1.compare(y.1, options: .numeric) == .orderedDescending
+}
 
 struct Release: Equatable { var version: String, url: URL, size: Int, sha: String }
 func parseRelease(_ d: Data) throws -> Release {
@@ -66,19 +72,32 @@ func download(_ r: Release) async throws -> URL {
 
 /// How this Mac accepts the driver. A wrong answer here can end in a black screen, so without a clear yes the install is refused.
 enum Signing: Equatable { case adHoc, own(String), appKey, refused }
-func signing(authority: String?, amfiOff: Bool, helpers: [String], key: KeyState = .none) -> Signing {
+/// AMFIPass alone is no yes: in every report that had only it, the driver never came up (issue 43, which works with AMFI off as issue 48).
+/// It still counts for `kexts` without a Metal plugin, and `works` is the best yes: the GPU composed this start's screen, which a refused plugin cannot do.
+func signing(authority: String?, amfiOff: Bool, helpers: [String], key: KeyState = .none, works: Bool = false, kexts: Bool = false) -> Signing {
     let ours = authority?.hasPrefix("XeGfx Setup ") == true
     if key == .accepted && (authority == nil || ours) { return .appKey }
     if ours { return amfiOff ? key == .none ? .adHoc : .appKey : .refused }   // signed by this app, but the key is not accepted on this boot
     if let a = authority { return .own(a) }                   // what works here today was signed with a certificate
     if helpers.contains("AMFIAnchor") && !amfiOff { return .own("AMFIAnchor") }
-    return amfiOff || helpers.contains("AMFIPass") ? .adHoc : .refused }
+    return amfiOff || works || kexts && helpers.contains("AMFIPass") ? .adHoc : .refused }
+/// The same question for the driver already installed, as the diagnosis tells it. A certificate is not named: it can carry a person's name.
+func signatureCheck(authority: String?, amfiOff: Bool, key: KeyState, works: Bool) -> (Status, Loc) {
+    if works { return (.ok, Loc("aceita neste Mac: a GPU está montando a tela", "accepted on this Mac: the GPU is composing the screen")) }
+    if amfiOff { return (.ok, Loc("o AMFI está desligado e não a confere", "AMFI is off and does not check it")) }
+    guard let a = authority else { return (.failure, Loc("sem certificado: com o AMFI ligado, o macOS recusa o driver e a tela pode ficar preta. Assine com a chave deste Mac, na aba Instalar, ou desligue o AMFI",
+        "no certificate: with AMFI on, macOS refuses the driver and the screen may stay black. Sign it with this Mac's key, in the Install tab, or turn AMFI off")) }
+    if a.hasPrefix("XeGfx Setup ") { return key == .accepted ? (.ok, Loc("a chave deste Mac, aceita pelo AMFI", "this Mac's key, accepted by AMFI"))
+        : (.failure, Loc("a chave deste Mac não foi aceita nesta partida: a EFI precisa do AMFIAnchor e da chave, os dois antes do AMFIPass", "this Mac's key was not accepted in this start: the EFI needs AMFIAnchor and the key, both before AMFIPass")) }
+    return (.info, Loc("certificado próprio; o app não sabe se o AMFI o aceita", "a certificate of its own; the app cannot tell whether AMFI accepts it")) }
+/// Has the GPU composed the screen in this start?
+func driverWorks() -> Bool { (sysInt("debug.xeaccel_iop_ok") ?? 0) > 0 }
 func driverAuthority() -> String? {
     let c = run("/bin/sh", ["-c", "/usr/bin/codesign -dv --verbose=2 /Library/GPUBundles/NVMTLDriverXe.bundle 2>&1"]).out
     return c.split(separator: "\n").first { $0.hasPrefix("Authority=") }.map { String($0.dropFirst(10)) } }
-func readSigning() -> Signing {
+func readSigning(kexts: Bool = false) -> Signing {
     let k = run("/usr/bin/kmutil", ["showloaded", "--list-only"]).out
-    return signing(authority: driverAuthority(), amfiOff: amfiIsOff(currentArgs()), helpers: ["AMFIAnchor", "AMFIPass"].filter { k.contains($0) }, key: readKey())
+    return signing(authority: driverAuthority(), amfiOff: amfiIsOff(currentArgs()), helpers: ["AMFIAnchor", "AMFIPass"].filter { k.contains($0) }, key: readKey(), works: driverWorks(), kexts: kexts)
 }
 
 // MARK: root

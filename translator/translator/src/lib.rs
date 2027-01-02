@@ -731,6 +731,25 @@ pub fn reflect_sanitized(
     stage: passes::Stage,
     options: passes::TransformOptions,
 ) -> Result<reflect::ShaderReflection, String> {
+    reflect_sanitized_with(san_ll, stage, options, true)
+}
+
+/// `reflect_sanitized` without the buffer-address-table entry. Whether a kernel needs that table takes a full parse of
+/// the module, 90% of the reflection's time, and the Metal plugin reads no such entry.
+pub fn reflect_sanitized_without_address_table(
+    san_ll: &str,
+    stage: passes::Stage,
+    options: passes::TransformOptions,
+) -> Result<reflect::ShaderReflection, String> {
+    reflect_sanitized_with(san_ll, stage, options, false)
+}
+
+fn reflect_sanitized_with(
+    san_ll: &str,
+    stage: passes::Stage,
+    options: passes::TransformOptions,
+    address_table: bool,
+) -> Result<reflect::ShaderReflection, String> {
     let lowered = lower_air_text_if_enabled(san_ll);
     let san_ll = lowered.as_ref();
     let stage_meta = parse_stage_meta(san_ll, stage);
@@ -748,6 +767,7 @@ pub fn reflect_sanitized(
     reflection.refine_buffer_access_from_entry(san_ll);
     reflection.add_static_samplers(san_ll)?;
     if stage == passes::Stage::Kernel
+        && address_table
         && native::requires_device_address_model_for_source(
             san_ll,
             stage_meta.kern.as_ref(),

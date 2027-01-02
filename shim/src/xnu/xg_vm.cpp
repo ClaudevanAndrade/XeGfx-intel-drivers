@@ -28,6 +28,9 @@ struct xg_vm_xmem {
 	IOMemoryDescriptor *md;
 	IOMemoryMap *map;
 	bool prepared;		/* md is wired (a user page hold): complete() before the release */
+	IOMemoryMap *look;	/* a look at a process mapping's memory from the kernel, to count its users (xg_vm_x_copies) */
+	mach_vm_size_t looklen;
+	int cache;
 };
 
 static IOOptionBits
@@ -87,6 +90,37 @@ xg_vm_x_alloc(unsigned long long size, unsigned long long physmask, int cache, v
 	return xg_vm_xnew(bmd, nullptr);
 }
 
+/*
+ * The same call without kIOMemoryPhysicallyContiguous and with no alignment above a page: IOKit then uses
+ * kernel_memory_allocate, as it does for a buffer of one page, and not kmem_alloc_contig.
+ */
+extern "C" xg_vm_xmem_t
+xg_vm_x_alloc_loose(unsigned int n, void **kva, unsigned long long *pa)
+{
+	const IOByteCount size = ptoa_64(n);
+	IOBufferMemoryDescriptor *bmd;
+
+	bmd = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut | kIOMemoryMapperNone, size,
+	    ~(mach_vm_address_t)PAGE_MASK);
+	if (bmd == nullptr)
+		return nullptr;
+	for (IOByteCount o = 0; o < size;) {
+		IOByteCount len = 0;
+		addr64_t p = bmd->getPhysicalSegment(o, &len, kIOMemoryMapperNone);
+
+		if (p == 0 || (p & PAGE_MASK) != 0 || len < PAGE_SIZE || (len & PAGE_MASK) != 0) {
+			IOLog("XeGfx: vm: loose buffer of %u pages: 0x%llx, %llu bytes at %llu\n", n, p, (unsigned long long)len,
+			    (unsigned long long)o);
+			bmd->release();
+			return nullptr;
+		}
+		for (; len != 0 && o < size; len -= PAGE_SIZE, o += PAGE_SIZE, p += PAGE_SIZE)
+			pa[o / PAGE_SIZE] = p;
+	}
+	*kva = bmd->getBytesNoCopy();
+	return xg_vm_xnew(bmd, nullptr);
+}
+
 extern "C" xg_vm_xmem_t
 xg_vm_x_map_phys(unsigned long long pa, unsigned long long size, int cache, void **kva)
 {
@@ -142,7 +176,103 @@ xg_vm_x_map_user(const unsigned long long *pa, const unsigned long long *len, un
     unsigned long long *uaddr)
 {
 	/* the ioctl runs on the caller's thread, so current_task() is the process that asked */
-	return xg_vm_map_ranges(current_task(), pa, len, n, cache, writable, uaddr);
+	xg_vm_xmem_t xm = xg_vm_map_ranges(current_task(), pa, len, n, cache, writable, uaddr);
+
+	if (xm != nullptr) {
+		/* IOKit keeps one range as one piece, and mapping a part of it again would cut the piece to that part, under
+		 * whoever still uses the rest (vm_object_populate_with_private); of several ranges a page is enough */
+		xm->looklen = n == 1 ? len[0] : PAGE_SIZE;
+		xm->cache = cache;
+	}
+	return xm;
+}
+
+int xg_vm_alone = -1;
+unsigned int xg_vm_left_n;
+unsigned long long xg_vm_left_bytes, xg_vm_left_made, xg_vm_left_back;
+
+/* the references macOS counts on the memory behind a kernel mapping; the short record has them for one piece too, and does
+ * not walk the pages. -1: it did not say */
+static int
+xg_vm_refs(IOMemoryMap *m)
+{
+	mach_vm_address_t a = m->getAddress(), at = a;
+	mach_vm_size_t s = 0;
+	vm_region_top_info_data_t ti;
+	mach_msg_type_number_t cnt = VM_REGION_TOP_INFO_COUNT;
+	mach_port_t obj = MACH_PORT_NULL;
+
+	if (mach_vm_region(get_task_map(kernel_task), &a, &s, VM_REGION_TOP_INFO, (vm_region_info_t)&ti, &cnt, &obj) !=
+	    KERN_SUCCESS || a > at || at - a >= s || ti.ref_count == 0)
+		return -1;
+	return (int)ti.ref_count;
+}
+
+/* not kIOMapUnique: of physical ranges that is a mapping of a new descriptor, with a memory object of its own, whose users
+ * are never the process's (IOMemoryDescriptor::makeMapping) */
+static IOMemoryMap *
+xg_vm_look(IOMemoryDescriptor *md, mach_vm_size_t len, int cache)
+{
+	return md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly | xg_vm_cacheopt(cache), 0, len);
+}
+
+extern "C" int
+xg_vm_x_copies(xg_vm_xmem_t xm)
+{
+	if (xm->map != nullptr) {
+		xm->map->release();
+		xm->map = nullptr;
+	}
+	if (xg_vm_alone < 0)
+		return 0;
+	if (xm->look == nullptr && (xm->look = xg_vm_look(xm->md, xm->looklen, xm->cache)) == nullptr)
+		return -1;	/* no addresses left just now: not known, so not given back */
+	const int refs = xg_vm_refs(xm->look);
+
+	return refs < 0 ? -1 : refs > xg_vm_alone ? refs - xg_vm_alone : 0;
+}
+
+/* the count of n ranges over two pages of our own, while a second mapping has them (with) and after it ended; -1: when it
+ * did not show, or did not go away again */
+static int
+xg_vm_alone_of(addr64_t pa, unsigned int n, int *with, int *after)
+{
+	const mach_vm_size_t page = PAGE_SIZE, len = n == 1 ? 2 * page : page;
+	IOAddressRange r[2] = { { pa, len }, { pa + page, page } };
+	IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRanges(r, n, kIODirectionInOut | kIOMemoryTypePhysical64 |
+	    kIOMemoryMapperNone, nullptr);
+	/* the writable one stands for the process's mapping, and comes first: IOKit keeps the rights of the first one */
+	IOMemoryMap *other = md ? md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | xg_vm_cacheopt(XG_VM_CACHE_WB), 0,
+	    len) : nullptr;
+	IOMemoryMap *look = other ? xg_vm_look(md, len, XG_VM_CACHE_WB) : nullptr;
+
+	*with = look ? xg_vm_refs(look) : -2;
+	if (other)
+		other->release();
+	*after = look ? xg_vm_refs(look) : -2;
+	if (look)
+		look->release();
+	if (md)
+		md->release();
+	return *after > 0 && *with == *after + 1 ? *after : -1;
+}
+
+extern "C" void
+xg_vm_x_copies_init(void)
+{
+	IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut |
+	    kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone, 2 * PAGE_SIZE, 0xfffffffffffff000ull);
+	IOByteCount seg = 0;
+	const addr64_t pa = b ? b->getPhysicalSegment(0, &seg, kIOMemoryMapperNone) : 0;
+	int w[2] = { -3, -3 }, a[2] = { -3, -3 };
+	const int one = pa ? xg_vm_alone_of(pa, 1, &w[0], &a[0]) : -1, many = pa ? xg_vm_alone_of(pa, 2, &w[1], &a[1]) : -1;
+
+	if (b)
+		b->release();
+	xg_vm_alone = one == many ? one : -1;
+	/* the numbers say which step failed: -3 no memory, -2 no mapping, -1 no answer */
+	xg_printf("xegfx: map: users of GPU memory: %s (one block %d then %d, several %d then %d)\n", xg_vm_alone > 0 ?
+	    "counted" : "NOT counted by this macOS, memory given back without asking", w[0], a[0], w[1], a[1]);
 }
 
 /* a kernel mapping at an address IOKit picks; overlaying a reserved range (xg_vm_x_map_at) fails inside the pageable
@@ -289,6 +419,8 @@ xg_vm_x_release(xg_vm_xmem_t xm)
 		return;
 	if (xm->map)
 		xm->map->release();
+	if (xm->look)
+		xm->look->release();
 	if (xm->md) {
 		if (xm->prepared)
 			xm->md->complete();
@@ -303,13 +435,14 @@ xg_vm_x_release(xg_vm_xmem_t xm)
  * a kernel thread has no user range to wire and gets nothing.
  */
 extern "C" xg_vm_xmem_t
-xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, unsigned long long *pa)
+xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, unsigned long long *pa, int *gone)
 {
 	task_t task = current_task();
 	IOMemoryDescriptor *md;
 	xg_vm_xmem_t xm;
 	IOReturn ret;
 
+	*gone = 0;
 	if (task == kernel_task || npages == 0 || (uaddr & PAGE_MASK) != 0)
 		return nullptr;
 	md = IOMemoryDescriptor::withAddressRange(uaddr, (mach_vm_size_t)npages * PAGE_SIZE,
@@ -317,7 +450,10 @@ xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, u
 	if (md == nullptr)
 		return nullptr;
 	if ((ret = md->prepare()) != kIOReturnSuccess) {
-		/* the execbuffer fails with EFAULT (N-283, issue 21): the process no longer maps this range. Eight lines a
+		/* 1 is KERN_INVALID_ADDRESS, as IOKit hands it on: nothing is mapped there. Any other reason (no memory, a
+		 * protection) may be over at the next try, so it stays a failure */
+		*gone = ret == KERN_INVALID_ADDRESS;
+		/* the execbuffer failed with EFAULT (N-283, issue 21): the process no longer maps this range. Eight lines a
 		 * boot were gone before WindowServer's turn came: the first 8 of a process, 64 processes' worth */
 		static volatile SInt32 last_pid, of_pid;
 		int pid = proc_selfpid();
@@ -369,6 +505,7 @@ xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, u
  * stores) or copy-on-write shared after a fork (SM_COW, ref_count > 1) returns -1, and the plugin copies it (I-122).
  */
 int xg_userptr_ro_count;
+int xg_userptr_gone_count;
 
 extern "C" int
 xg_vm_x_user_ro(unsigned long long uaddr, unsigned long long len)

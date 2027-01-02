@@ -1,11 +1,9 @@
 #!/bin/bash
 # Paginas das imagens da GPU: uma a uma (0) contra em blocos (1), chave debug.xegfx_vm_stretch, no mesmo boot. Cria telas 4K novas
 # (out/memoria-nova) na ordem 0 1 1 0 e mostra o tempo do 1o envio e o custo de cada etapa por pagina.
-#   sudo bash g15/medir/ab-trechos.sh seca      a chave debug.xegfx_vm_dry (reserva vazia), com 3 e 4 telas de uma vez
 #   sudo bash g15/medir/ab-trechos.sh      ~40 segundos; nao mexa no Mac. No fim (ou com Ctrl+C) a chave volta ao que era.
 set -euo pipefail
 R=$(cd "$(dirname "$0")/../.." && pwd); K=debug.xegfx_vm_stretch; T="1 2"; D="em blocos"
-[ "${1:-}" != seca ] || { K=debug.xegfx_vm_dry; T="3 4"; D="espera curta com a reserva vazia"; }
 [ "${1:-}" = ler ] || { [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }; ANTES=$(sysctl -n $K 2>/dev/null) || { echo "este kext nao tem a chave $K: instale o pacote novo e reinicie"; exit 1; }; }
 conta() { sysctl -n debug.xegfx_pages; }
 dif() { python3 -I - "$1" "$2" <<'P'

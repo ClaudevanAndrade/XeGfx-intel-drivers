@@ -150,12 +150,17 @@ private func addKexts(_ add: NSMutableArray, _ chosen: [Dropped], _ present: [St
             throw miss.isEmpty ? EFIError("Estas kexts dependem umas das outras em círculo: \(todo.map(\.path).joined(separator: ", "))", "These kexts need each other in a circle: \(todo.map(\.path).joined(separator: ", "))")
                 : EFIError("O \(b.path) precisa de \(miss.joined(separator: ", ")), que não está ligado nesta EFI. Ponha essa kext na pasta também.", "\(b.path) needs \(miss.joined(separator: ", ")), which is not enabled in this EFI. Put that kext in the folder too.") }
         let b = todo.remove(at: n), after = b.needs.compactMap { have[$0] }.max() ?? -1
-        let before = (0..<add.count).first { i in on(i) && known[path(i)]?.needs.contains(b.id) == true } ?? add.count
+        var before = (0..<add.count).first { i in on(i) && known[path(i)]?.needs.contains(b.id) == true } ?? add.count
+        // AMFIAnchor and its keys go before AMFIPass: after it AMFIAnchor does not install itself, and AMFI refuses what the key signed (issue 49)
+        if b.id == engineID || b.needs.contains(engineID), let p = have[passID], p > after { before = min(before, p) }
         guard after < before else { throw EFIError("A ordem das kexts desta EFI não deixa lugar para o \(b.path).", "The kext order in this EFI leaves no place for \(b.path).") }
         add.insert(NSMutableDictionary(dictionary: ["Arch": "x86_64", "BundlePath": b.path, "Comment": "XeGfx Setup", "Enabled": true, "ExecutablePath": b.executable,
             "MaxKernel": "", "MinKernel": "", "PlistPath": "Contents/Info.plist"]), at: before)
         log.append(Loc("Acrescentar o ", "Add ") + Loc(b.path))
     }
+    // the same for an AMFIAnchor that was already there
+    let now = loaded(); if chosen.contains(where: { $0.bundles.contains { $0.id == engineID } }), let p = now[passID], let last = now.filter({ $0.key == engineID || known[path($0.value)]?.needs.contains(engineID) == true }).map(\.value).max(), p < last {
+        let e = add[p]; add.removeObject(at: p); add.insert(e, at: last); log.append(Loc("Mover o AMFIPass para depois do AMFIAnchor", "Move AMFIPass after AMFIAnchor")) }
     // a newer version can need something the EFI does not have
     let have = loaded()
     for b in chosen.flatMap(\.bundles) { if let i = have[b.id], path(i) == b.path { for m in b.needs { guard let j = have[m], j < i else {
