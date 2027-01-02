@@ -7,8 +7,8 @@
 // that makes it by itself finds nothing to do. The product then runs through MPSMatrixMultiplication, which is right on this GPU.
 //
 // Two methods of that one class are wrapped, in processes that use MPS only: the init, and the step every encode starts with, for a kernel
-// whose init was already running when MPS first asked for the device. On by default: bit 67108864 of the second number in xe-live, or
-// NVMTL_MPS_MATMUL=0 with NVMTL_PROCESS_ENV=1, turns it off. Test: g15/medir/mpsgraph-matriz.m
+// whose init was already running when MPS first asked for the device.
+// NVMTL_MPS_MATMUL=0 with NVMTL_PROCESS_ENV=1 turns it off. Test: g15/medir/mpsgraph-matriz.m
 #ifndef XG_MPSMATMUL_H
 #define XG_MPSMATMUL_H
 #include <objc/message.h>

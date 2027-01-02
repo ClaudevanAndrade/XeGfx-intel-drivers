@@ -16,6 +16,7 @@
 #ifndef NVMTL_APP_PROFILE_H
 #define NVMTL_APP_PROFILE_H
 #include <stdint.h>
+#include "xg_env.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -179,7 +180,7 @@ static inline unsigned nvmtl_app_knobs_apply(const nvmtl_app_knob *knobs, unsign
     for (unsigned i = 0; i < nknobs; i++) {
         const nvmtl_app_knob *kv = &knobs[i];
         if (user_set && user_set(kv->key, ctx)) { k++; continue; }
-        if (setenv(kv->key, kv->value, 1)) continue;
+        if (xg_setenv(kv->key, kv->value, 1)) continue;
         set++;
         if (rec && recsz > n + 1) {
             size_t want = strlen(kv->key) + strlen(kv->value) + 2;

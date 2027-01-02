@@ -281,12 +281,11 @@ static void nvmtl_clear_embedded_slot(NVMTLCommandBuffer *cb, uint32_t set, uint
         nvmtl_vk_bind_storage_view(&cb->_c, set, slot, NULL);
     }
 }
-// <wtl/> bit 16777216 of xe-live's second number, NVMTL_BIND_QUICK=0/1 for a bench; on by default
+// <wtl/> on unless xe-live says 0; NVMTL_BIND_QUICK=0/1 for a bench
 static BOOL nvmtl_bind_quick_on(void)
 {
-    extern unsigned nvmtl_xe_live2_raw(void);
     static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_BIND_QUICK"); env = e && *e ? e[0] == '1' : -1; }
-    return env >= 0 ? env : (nvmtl_xe_live2_raw() & 16777216u) != 0;
+    return env >= 0 ? env : nvmtl_xe_on();
 }
 void nvmtl_bind_embedded(NVMTLCommandBuffer *cb, uint32_t set, NVMTLFunction *fn, NVMTLBuffer *__strong const *bufAt, const NSUInteger *offAt)
 {

@@ -8,6 +8,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
+#include <IOKit/IOKitLib.h>
 #include <VideoToolbox/VideoToolbox.h>
 #include <execinfo.h>
 #include <dlfcn.h>
@@ -404,9 +405,25 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef al, EncRef *o
 // process keeps Apple's encoders. XEVT_LATE=1 registers anyway. (The same check as NullMoth's libnvencvt.)
 // The first frame does the same when its size is not a multiple of 16 (1080 lines): Apple's software encoder resizes it with Metal.
 // AirPlay is let in: each of its sessions sends its own parameter sets, and there the software encoder takes about 0.4 s a frame.
+// So is VideoToolbox's own service for encoding outside the program (VTEncoderXPCService), which lives on from one session to
+// the next, but only with -xegfxairplay (issue 35): the kext then puts our IOGVACodec in the registry. XEVT_AIRPLAY=1 for a test.
+static bool airplay_on(void)
+{
+    if (getenv("XEVT_AIRPLAY")) return true;
+    io_iterator_t it = 0; bool on = false;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOPCIDevice"), &it)) return false;
+    for (io_service_t s; !on && (s = IOIteratorNext(it)); IOObjectRelease(s)) {
+        CFTypeRef v = IORegistryEntryCreateCFProperty(s, CFSTR("IOGVACodec"), kCFAllocatorDefault, 0);
+        on = v && CFEqual(v, CFSTR("XeGfx"));
+        if (v) CFRelease(v);
+    }
+    IOObjectRelease(it);
+    return on;
+}
 static bool inside_session(void)
 {
     if (!strcmp(getprogname(), "AirPlayXPCHelper")) return false;
+    if (!strcmp(getprogname(), "VTEncoderXPCService") && airplay_on()) return false;
     void *bt[64];
     const int n = backtrace(bt, 64);
     for (int i = 0; i < n; i++) {

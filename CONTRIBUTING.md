@@ -6,7 +6,7 @@ Thanks for looking. This is an experiment, so the most valuable things right now
 
 This repository wants data from any Intel GPU, not only the laptop it is developed on. A failed test is as useful as a good one.
 
-1. Run `bash tools/report.sh > report.txt`. It needs no `sudo`, changes nothing and leaves out serial numbers, UUIDs, MAC addresses and user names. Read it before you post it.
+1. Use **Send report…** in the app, or run `bash tools/report.sh > report.txt`. It needs no `sudo`, changes nothing and leaves out serial numbers, UUIDs, MAC addresses and user names. Read it before you post it.
 2. Open a [test report](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/new/choose) and paste it.
 
 The kexts match only the fake device ID `ffff` by default, so they never take the GPU on a normal boot. To try another machine, either give the iGPU that `device-id` in a separate test EFI (what `g15/` does), or package with the real IDs: `XEGFX_IDS="a7a0" bash g15/empacotar.sh`. The panel and the core still start only with the boot argument `xegfxboot=1`.
@@ -15,14 +15,13 @@ The release zip has the GuC of every family from Tiger to Arrow Lake. When you b
 
 ## Testing on your machine
 
-What helps most is the read-only probe (stage 2) on Intel Xe hardware other than the one Arrow Lake laptop it was written on. It only reads registers. Even so, run it only if you can recover your Mac from a hang (a power button press and a normal boot are enough, because nothing loads XeGfx at boot).
+What helps most is a release tried on a GPU or a laptop that is not in the [list](README.md#which-gpus), and each new version on the ones that are.
 
-1. Build with `build/build_xegfx.sh`, install with `sudo tools/install.sh` and reboot once so the auxiliary collection includes it.
-   Without building: unzip the release zip into an `out` folder in a clone of this repo (`mkdir out && unzip ~/Downloads/XeGfx-<version>.zip -d out`), then run `sudo tools/install.sh` and reboot. On macOS 26 the kext can't be loaded straight from a folder; it has to be in the auxiliary collection first, which is what the install script and the reboot do.
-2. `sudo kmutil load -b org.watchthelight.XeGfx`, then `sudo sysctl debug.xegfx_stage=2`.
-3. Open an issue with your CPU, GPU device ID (`ioreg -l | grep -i '"device-id"'` on the `IGPU` or `GFX0` entry), macOS build, BIOS graphics mode, and the output of `ioreg -l -w0 -r -c XeGfxResident` and `sysctl -b debug.xegfx_log`.
+1. Start from a separate test EFI on a USB stick, with the app or by hand: [docs/APP.md](docs/APP.md), [docs/INSTALL.md](docs/INSTALL.md). Your normal EFI stays as it is.
+2. Try sleep, brightness, video and an external screen, if you have one. Say what you did not try.
+3. If it fails, start again without the stick and send the report from there: it says how far the last start got.
 
-Please do not run stage 4 on a machine you depend on yet. It starts i915 on your GPU.
+If the GPU does not start at all, the stages can be run by hand. Stage 2 only reads registers. Start without `xegfxboot=1`, then `sudo kmutil load -b org.watchthelight.XeGfx` and `sudo sysctl debug.xegfx_stage=2`, and send the output of `ioreg -l -w0 -r -c XeGfxResident` and `sysctl -b debug.xegfx_log`. From stage 4 on, i915 runs on your GPU: save your work first.
 
 ## Code
 

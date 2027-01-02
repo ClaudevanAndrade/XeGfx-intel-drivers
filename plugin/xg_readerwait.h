@@ -3,7 +3,7 @@
 // commit and again before "scheduled": with text on screen, about half of each animation step (the CPU could have been drawing the
 // next one). Here the app hands a CoreAnimation layer over at once and WindowServer waits, at its own commit, for what it is about to
 // read and is still being drawn (nvmtl_busy_tag, which every commit already writes on the surface).
-// xe-live's second number, 32768, on by default (without the file), re-read while running. NVMTL_READER_WAITS=0|1 for one process. For tests: 2
+// On unless xe-live says 0, re-read while running. NVMTL_READER_WAITS=0|1 for one process. For tests: 2
 // leaves without asking whether the compositor waits, 3 also without looking at who asks for "scheduled"; both must show unfinished frames.
 //
 // An app leaves its wait to the reader only when all of this holds; otherwise it waits as before:
@@ -15,7 +15,7 @@
 //    read the layer with the CPU: those wait for the GPU (nvmtl_rw_asked).
 //  - none took over 6 ms to finish in the last half second, waited for or not, and fewer than three are on their way: a loaded GPU must
 //    not make the compositor wait.
-// 262144, off by default: the 6 ms become three quarters of the fastest display's frame (6.2 ms at 120 Hz, 12.5 at 60), which the
+// The 6 ms become three quarters of the fastest display's frame (6.2 ms at 120 Hz, 12.5 at 60), which the
 // compositor works out and says, and one late window is not enough: it takes one far too late, or more than one in four late. A window let through late and
 // those behind it on the same GPU must not add up to the 30 ms after which the compositor reads anyway, so how many may be on their way (nvmtl_rw_most) and how
 // late is forgiven (nvmtl_rw_slow: twice the limit, 15.5 ms at 60 Hz) follow from the limit. In a
@@ -46,7 +46,7 @@ static uint64_t nvmtl_rw_now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_R
 static int nvmtl_rw_ws(void) { static int ws = -1; if (ws < 0) ws = getprogname() && !strcmp(getprogname(), "WindowServer"); return ws; }
 static int nvmtl_rw_key(void) {
     static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_READER_WAITS"); env = nvmtl_vk_vendor() != 0x8086 ? 0 : e && *e >= '0' && *e <= '3' ? *e - '0' : -1; }
-    return env >= 0 ? env : (nvmtl_xe_live2_raw() & 32768u) != 0;
+    return env >= 0 ? env : nvmtl_xe_on();
 }
 static int nvmtl_rw_token(void) { static int tok = -1; static dispatch_once_t once; dispatch_once(&once, ^{ int t; if (notify_register_check(NVMTL_RW_NOTE, &t) == NOTIFY_STATUS_OK) tok = t; }); return tok; }
 
@@ -72,7 +72,7 @@ static uint64_t nvmtl_rw_frame_us(void) {   // one frame of the fastest display 
 }
 static void nvmtl_rw_say_late(void) {   // every two seconds at most, off the compositor's thread
     static _Atomic unsigned n; static _Atomic uint64_t was;
-    const BOOL on = (nvmtl_xe_live2_raw() & 262144u) != 0;
+    const BOOL on = nvmtl_xe_on();
     if (atomic_fetch_add(&n, 1) % 4 || (!on && !atomic_load(&was))) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         const uint64_t f = on ? nvmtl_rw_frame_us() : 0, us = f ? MIN(MAX(f * 3 / 4, 6000), 16000) : 0;

@@ -5,6 +5,7 @@
  */
 
 #include <syslog.h>
+#include "xg_env.h"
 #include "nvmtl_game_priority.h"
 #include "nvmtl_devtmp.h"
 #include "nvmtl_avail.h"
@@ -610,13 +611,13 @@ static int nvmtl_storage_view_needed(uint32_t format, int requested, int native_
 }
 
 #include "xg_subgroup.h"
+int nvmtl_xe_on(void), nvmtl_xe_on_start(void); unsigned nvmtl_xe_opt(void);   // xe-live, NVMTLObjects.m
 // <wtl> A kernel that depends on the width of its SIMD group is compiled for 32 threads, the width Metal code is told (xg_subgroup.h).
-// Intel only, on by default: bit 65536 of the second number in xe-live, or NVMTL_SIMD32=0 with NVMTL_PROCESS_ENV=1, turns it off.
+// Intel only, on by default: NVMTL_SIMD32=0 with NVMTL_PROCESS_ENV=1, turns it off.
 static int xg_simd32_wanted(void)
 {
-    extern unsigned nvmtl_xe_live_second(void);   // NVMTLObjects.m
     static int on = -1;
-    if (on < 0) { const char *e = getenv("NVMTL_SIMD32"); on = nvmtl_vk_vendor() == 0x8086 && (e && *e ? e[0] != '0' : !(nvmtl_xe_live_second() & 65536u)); }
+    if (on < 0) { const char *e = getenv("NVMTL_SIMD32"); on = nvmtl_vk_vendor() == 0x8086 && !(e && e[0] == '0'); }
     return on;
 }
 static int g_cs_simd32;   // wanted, and the device can
@@ -1127,13 +1128,12 @@ static void nvmtl_dlss_device_features(VkPhysicalDeviceVulkan11Features *v11, Vk
 
 static int nvmtl_vk_initialize(void)
 {
-    extern unsigned nvmtl_xe_live_bits(void), nvmtl_xe_live_second(void);   // NVMTLObjects.m
     extern void nvlog_raw(const char *fmt, ...);   // NVMTLDevice.m
     if (g_state) return g_state == 1 ? 0 : -1;
     g_state = -1;
     if (!getenv("NVRM_FLUSH_TIMEOUT_MS")) {
         char budget[32]; snprintf(budget, sizeof budget, "%ld", nvmtl_gpu_wait_budget_ms());
-        setenv("NVRM_FLUSH_TIMEOUT_MS", budget, 1);
+        xg_setenv("NVRM_FLUSH_TIMEOUT_MS", budget, 1);
         nvlog("vk: GPU wait budget %s ms for %s (WindowServer keeps 5000 - a frozen desktop is worse than a dropped frame)", budget, getprogname());
     }
     // A cache dir set by another process's plugin is inherited: loginwindow runs as root before login, has no writable
@@ -1143,7 +1143,7 @@ static int nvmtl_vk_initialize(void)
     { const char *mc = getenv("MESA_SHADER_CACHE_DIR");
       if (mc && *mc && access(mc, W_OK) != 0 && mkdir(mc, 0700) != 0) {
           nvlog("vk: %s inherited MESA_SHADER_CACHE_DIR=%s, which it cannot write - choosing its own", getprogname(), mc);
-          unsetenv("MESA_SHADER_CACHE_DIR"); } }
+          xg_unsetenv("MESA_SHADER_CACHE_DIR"); } }
     if (nvmtl_vk_vendor() != 0x8086 && !getenv("MESA_SHADER_CACHE_DIR") && !getenv("XDG_CACHE_HOME") && !getenv("NVMTL_NO_MESA_CACHE_DIR")) {
         const char *home = getenv("HOME");
         if (!home || access(home, W_OK) != 0) {
@@ -1151,7 +1151,7 @@ static int nvmtl_vk_initialize(void)
             const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
             if (n > 0 && n <= sizeof ucd && snprintf(dir, sizeof dir, "%snvmtl-xe-mesa", ucd) < (int)sizeof dir) {
                 mkdir(dir, 0700);
-                if (access(dir, W_OK) == 0) { setenv("MESA_SHADER_CACHE_DIR", dir, 1);
+                if (access(dir, W_OK) == 0) { xg_setenv("MESA_SHADER_CACHE_DIR", dir, 1);
                     nvlog("vk: %s has no writable HOME (%s) - Mesa shader disk cache at %s", getprogname(), home ?: "unset", dir); }
                 else nvlog("vk: %s: no writable Mesa cache dir (%s) - NAK recompiles every start", getprogname(), dir);
             }
@@ -1161,41 +1161,40 @@ static int nvmtl_vk_initialize(void)
        its own driconf defaults). Without it every half-precision module is refused on those cards by nvmtl_spirv_ok,
        though RADV compiles them. GCN 1/2 have no 16-bit ALU and keep shaderFloat16 off: their half modules stay refused,
        which is what keeps ACO from compiling half arithmetic it cannot lower there. A value the user set wins. */
-    if (nvmtl_vk_vendor() == 0x1002) setenv("radv_enable_float16_gfx8", "true", 0);
-    // Constant tables read as one block (Mesa, intel_nir_merge_constant_tables). xe-live bit 512 (in the default) for
-    // WindowServer, read once at start, or NVMTL_CONST_TABLES=1. Mesa keys its shader cache on it. An inherited value is dropped.
+    if (nvmtl_vk_vendor() == 0x1002) xg_setenv("radv_enable_float16_gfx8", "true", 0);
+    // Constant tables read as one block (Mesa, intel_nir_merge_constant_tables). For
+    // WindowServer unless xe-live says 0, read once at start, or NVMTL_CONST_TABLES=1. Mesa keys its shader cache on it. An inherited value is dropped.
     if (nvmtl_vk_vendor() == 0x8086) {
+        const int xeOn = nvmtl_xe_on_start();   // xe-live, once for all below
         const char *e = getenv("NVMTL_CONST_TABLES"), *pn = getprogname();
-        const int on = e && *e ? e[0] == '1' : pn && !strcmp(pn, "WindowServer") && (nvmtl_xe_live_bits() & 512u);
-        if (on) { setenv("XEGFX_CONST_TABLES", "1", 1); nvlog_raw("vk: constant tables read as blocks"); }
-        else unsetenv("XEGFX_CONST_TABLES");
-        // One CPU mapping per Mesa slab instead of one per batch buffer: on in every process, read once at start. WindowServer
-        // follows bit 1 of the second number in xe-live (on without the file); in the others bit 32 turns it off, for an A/B
-        // (a sandbox that hides the file leaves it on). NVMTL_SLAB_MAP=0 or 1 with NVMTL_PROCESS_ENV=1.
+        const int on = e && *e ? e[0] == '1' : pn && !strcmp(pn, "WindowServer") && xeOn;
+        if (on) { xg_setenv("XEGFX_CONST_TABLES", "1", 1); nvlog_raw("vk: constant tables read as blocks"); }
+        else xg_unsetenv("XEGFX_CONST_TABLES");
+        // One CPU mapping per Mesa slab instead of one per batch buffer: on in every process, read once at start; WindowServer
+        // follows xe-live. NVMTL_SLAB_MAP=0 or 1 with NVMTL_PROCESS_ENV=1.
         const char *sm = getenv("NVMTL_SLAB_MAP"); const int ws = pn && !strcmp(pn, "WindowServer");
-        if (sm && *sm ? sm[0] == '1' : ws ? (nvmtl_xe_live_second() & 1u) != 0 : !(nvmtl_xe_live_second() & 32u)) {
-            setenv("XEGFX_SLAB_MAP", "1", 1); if (ws || sm) nvlog_raw("vk: one mapping per slab"); }
-        else unsetenv("XEGFX_SLAB_MAP");
-        // Bit 64 of the second number goes back to a new fence per submit and to asking for the reset statistics after every
-        // wait (Mesa otherwise goes by what the kernel answers with the wait). NVMTL_WAIT_FAST=0 or 1 with NVMTL_PROCESS_ENV=1.
+        if (sm && *sm ? sm[0] == '1' : !ws || xeOn) {
+            xg_setenv("XEGFX_SLAB_MAP", "1", 1); if (ws || sm) nvlog_raw("vk: one mapping per slab"); }
+        else xg_unsetenv("XEGFX_SLAB_MAP");
+        // One fence kept per submit slot, and the reset statistics asked for only when the wait says so (Mesa otherwise goes by what the
+        // kernel answers with the wait). NVMTL_WAIT_FAST=0 with NVMTL_PROCESS_ENV=1 goes back to the old way.
         const char *wf = getenv("NVMTL_WAIT_FAST");
-        g_fence_keep = wf && *wf ? wf[0] == '1' : !(nvmtl_xe_live_second() & 64u);
-        if (g_fence_keep) unsetenv("XEGFX_WAIT_REPORT"); else setenv("XEGFX_WAIT_REPORT", "0", 1);
+        g_fence_keep = !(wf && *wf) || wf[0] == '1';
+        if (g_fence_keep) xg_unsetenv("XEGFX_WAIT_REPORT"); else xg_setenv("XEGFX_WAIT_REPORT", "0", 1);
         // The GuC low latency hint for this process's queues: the GPU's clock follows a short load instead of staying low through it.
         // An animation at 120 Hz keeps the GPU 40 to 60 % busy at 700 MHz and the firmware sees no reason to go up; bench, 61 % load: 5.10 to
-        // 2.46 ms a frame at about 0.4 W more, nothing under 30 %. Off by default: bit 512 of the second number for WindowServer, 1024 for
-        // the others, read once at start; NVMTL_LOW_LATENCY=0 or 1 with NVMTL_PROCESS_ENV=1. Needs mesa-fixes-20261224.patch.
+        // 2.46 ms a frame at about 0.4 W more, nothing under 30 %. For WindowServer only, unless xe-live says 0, read once at start; NVMTL_LOW_LATENCY=0 or 1 with NVMTL_PROCESS_ENV=1. Needs mesa-fixes-20261224.patch.
         const char *ll = getenv("NVMTL_LOW_LATENCY");
-        if (ll && *ll ? ll[0] == '1' : (nvmtl_xe_live_second() & (ws ? 512u : 1024u)) != 0) {
-            setenv("force_guc_low_latency", "true", 1); if (ws || ll) nvlog_raw("vk: low latency hint asked for"); }
-        else unsetenv("force_guc_low_latency");
+        if (ll && *ll ? ll[0] == '1' : ws && xeOn) {
+            xg_setenv("force_guc_low_latency", "true", 1); if (ws || ll) nvlog_raw("vk: low latency hint asked for"); }
+        else xg_unsetenv("force_guc_low_latency");
         // A barrier leaves out the instruction cache and the AUX table (Mesa 1dd43964c70, mesa-light-barriers.patch); the start of a submit
-        // still invalidates both. Off by default: bit 16384 of the second number, every process, read once at start;
+        // still invalidates both. Every process, unless xe-live says 0, read once at start;
         // NVMTL_LIGHT_BARRIERS=0 or 1 with NVMTL_PROCESS_ENV=1.
         const char *lb = getenv("NVMTL_LIGHT_BARRIERS");
-        if (lb && *lb ? lb[0] == '1' : (nvmtl_xe_live_second() & 16384u) != 0) {
-            setenv("XEGFX_LIGHT_BARRIERS", "1", 1); if (ws || lb) nvlog_raw("vk: light barriers"); }
-        else unsetenv("XEGFX_LIGHT_BARRIERS");
+        if (lb && *lb ? lb[0] == '1' : xeOn) {
+            xg_setenv("XEGFX_LIGHT_BARRIERS", "1", 1); if (ws || lb) nvlog_raw("vk: light barriers"); }
+        else xg_unsetenv("XEGFX_LIGHT_BARRIERS");
         g_cs_simd32 = xg_simd32_wanted();   // <wtl/>
     }
     g_lib = dlopen(NVMTL_ICD_LIB, RTLD_NOW | RTLD_LOCAL);
@@ -1230,7 +1229,7 @@ static int nvmtl_vk_initialize(void)
         nvlog("vk: dlopen(%s): %s", NVMTL_ICD_LIB, dlerror());
     }
     if (!pvkGetInstanceProcAddr) {
-        if (!getenv("VK_ICD_FILENAMES")) setenv("VK_ICD_FILENAMES", NVMTL_ICD, 1);
+        if (!getenv("VK_ICD_FILENAMES")) xg_setenv("VK_ICD_FILENAMES", NVMTL_ICD, 1);
         g_lib = dlopen(NVMTL_LOADER, RTLD_NOW | RTLD_LOCAL);
         if (!g_lib) { nvlog("vk: dlopen(%s): %s", NVMTL_LOADER, dlerror()); return -1; }
         pvkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)dlsym(g_lib, "vkGetInstanceProcAddr");
@@ -1806,16 +1805,15 @@ static int memtype(uint32_t bits, VkMemoryPropertyFlags want)
 #define NVMTL_POOL_BLOCK (32u << 20)
 // <wtl> A process's tables at the size a small app needs, growing on demand: descriptor pools of 256 sets that double (4096 from
 // the start cost every app 102 MB, all of it written), a first buffer block of 2 MB, then 8 (not 32), and no diagnostic
-// record of the heap slots nothing used. Bit 128 of the second number in xe-live (off by default, not in WindowServer), read once at
+// record of the heap slots nothing used. On in every process but WindowServer unless xe-live says 0, read once at
 // start; NVMTL_SMALL_START=0 or 1 with NVMTL_PROCESS_ENV=1. The same switch maps a Metal library that lies on a read-only volume
 // instead of copying it (NVMTLDevice.m): QuartzCore's is 160 MB, and every app kept its own copy.
 int nvmtl_small_start(void)
 {
-    extern unsigned nvmtl_xe_live_second(void);   // NVMTLObjects.m
     static _Atomic int on = -1; int v = on;
     if (v < 0) {
         const char *e = getenv("NVMTL_SMALL_START"), *pn = getprogname();
-        on = v = e && *e ? e[0] == '1' : nvmtl_vk_vendor() == 0x8086 && !(pn && !strcmp(pn, "WindowServer")) && (nvmtl_xe_live_second() & 128u) != 0;
+        on = v = e && *e ? e[0] == '1' : nvmtl_vk_vendor() == 0x8086 && !(pn && !strcmp(pn, "WindowServer")) && nvmtl_xe_on_start();
     }
     return v;
 }
@@ -2442,16 +2440,14 @@ static int nvmtl_vk_3d_slice_ok(VkFormat fmt, VkImageUsageFlags usage)
 // <wtl> ANV compresses a colour image (CCS) only if every format it may be viewed as can be compressed, and a mutable image that
 // does not name its formats may be viewed as any: so no 8, 16 or 32-bit colour image of this plugin was compressed. On this
 // generation every format of these sizes can be, except E5B9G9R9. An image with storage usage stays as it was: R32 views of it allow
-// atomics, which compressed memory does not carry. On by default: xe-live bit 16384 (every process, images made from then on) or
+// atomics, which compressed memory does not carry. On by default, unless xe-live says 0 (every process, images made from then on), or
 // NVMTL_CCS=1 (this process; 0 keeps it off).
-extern unsigned nvmtl_xe_live_bits(void);   // NVMTLObjects.m
-extern unsigned nvmtl_xe_live2_raw(void);   // NVMTLObjects.m
 void nvlog_raw(const char *fmt, ...);
 static int nvmtl_ccs_on(void)
 {
     static int env = -2;
     if (env == -2) { const char *e = getenv("NVMTL_CCS"); env = e && *e ? e[0] == '1' : -1; }
-    return nvmtl_vk_vendor() == 0x8086 && (env >= 0 ? env : (nvmtl_xe_live_bits() & 16384u) != 0);
+    return nvmtl_vk_vendor() == 0x8086 && (env >= 0 ? env : nvmtl_xe_on());
 }
 static int nvmtl_ccs_format_ok(uint32_t fmt, VkImageUsageFlags usage)
 {
@@ -3434,16 +3430,14 @@ static inline VkImageLayout nvmtl_image_access_layout(VkImageLayout optimized) {
 // dependencies (NVMTL_DEP_ARGS): 55 full flushes and invalidations a frame become about 20 smaller ones in a WindowServer-like scene. Each
 // command that is not a pass (nvmtl_hz_work sees them all) first pays the full barrier a narrow pass left out; so does a pass whose draws
 // may write memory. The end of a command buffer already has a full barrier to the host, and the next one begins with one.
-// Off by default: xe-live bit 1048576 for WindowServer (re-read every 250 ms), or NVMTL_PASS_NARROW=1 for one process.
-extern unsigned nvmtl_xe_live_bits(void);
+// Off: NVMTL_PASS_NARROW=1 for one process.
 enum { NVMTL_NP_MAX = 64 };
 static struct { _Atomic(void *) cb; int debt; } g_np[NVMTL_NP_MAX];   // an entry is only touched by the thread recording its cb
 static _Atomic int g_np_n; static _Atomic uint64_t g_np_stat[4];
 int nvmtl_np_on(void)
 {
-    static int env = -1, ws;
-    if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_PASS_NARROW"); env = e && e[0] == '1'; }
-    return (env || (ws && (nvmtl_xe_live_bits() & 1048576u))) && nvmtl_vk_vendor() == 0x8086 && nvmtl_hz_mode() <= 0;
+    static int env = -1; if (env < 0) { const char *e = getenv("NVMTL_PASS_NARROW"); env = e && e[0] == '1'; }
+    return env && nvmtl_vk_vendor() == 0x8086 && nvmtl_hz_mode() <= 0;
 }
 static int nvmtl_np_find(VkCommandBuffer cb)
 {
@@ -4655,7 +4649,7 @@ static int nvmtl_spirv_uses_set(const void *code, size_t words, uint32_t set)
 }
 
 #define NVMTL_DESC_BATCH_MAX 32
-// <wtl> xe-live bit 16777216 (or NVMTL_SET_RECYCLE=1): the binding-table sets of a retired command buffer, and the unused
+// <wtl> NVMTL_SET_RECYCLE=1: the binding-table sets of a retired command buffer, and the unused
 // rest of its batch, are kept for the next command buffers instead of freed. Each command buffer allocated a batch of 32
 // (about 60 us) and used a few: WindowServer's 150-250 command buffers a second spent that on every one. A recycled set is
 // written like a new one (every binding the draw reads), and retire runs after the command buffer's fence has signalled,
@@ -4666,7 +4660,7 @@ static unsigned g_ndstash[2];
 static int nvmtl_set_recycle_on(void)
 {
     static int env = -1; if (env < 0) { const char *e = getenv("NVMTL_SET_RECYCLE"); env = e && e[0] == '1'; }
-    return env || (nvmtl_xe_live_raw() & 16777216u);
+    return env;
 }
 // keep a set if there is room; 0 when it was not taken (the caller frees it)
 static int nvmtl_dstash_put_locked(unsigned gl, void *pool, void *set)
@@ -4694,7 +4688,7 @@ static unsigned nvmtl_desc_batch(void)
     }
     return (unsigned)n;
 }
-// <wtl> The second number of xe-live, 2097152 (or NVMTL_DESC_FEW=0/1; on by default): two sets at a time, not 32. Mesa clears every set it hands
+// <wtl> On unless xe-live says 0 (or NVMTL_DESC_FEW=0/1): two sets at a time, not 32. Mesa clears every set it hands
 // out, 13 thousand instructions each, and a small command buffer takes one or two, whether it draws once or 200 times (textures are in
 // g_heapSet): 980 thousand instructions for it, 580 with this (g15/medir/envio-desenhos.m). CoreAnimation's own scenes take a dozen or so and
 // gain 3.6 % (g15/medir/compor.m). Batches that double waste nearly as much as 32 there. A set is new and cleared either way.
@@ -4702,7 +4696,7 @@ static unsigned nvmtl_desc_batch_now(void)
 {
     static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_DESC_FEW"); env = e && *e ? e[0] == '1' : -1; }
     const unsigned top = nvmtl_desc_batch();
-    return top > 2 && (env >= 0 ? env : (nvmtl_xe_live2_raw() & 2097152u) != 0) ? 2 : top;
+    return top > 2 && (env >= 0 ? env : nvmtl_xe_on()) ? 2 : top;
 }
 // </wtl>
 static VkDescriptorSet nvmtl_snapshot_set_m(nvk_cmdbuf *c, uint32_t which, uint32_t stex_hi, const uint64_t *mask, const uint64_t *tb);
@@ -5016,10 +5010,10 @@ static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const
     // nor leave entries.
     { VkDescriptorSet again = p->gl_uniform_layout ? VK_NULL_HANDLE : nvmtl_dc_find(c, t, which, hi, pm, tb);   // <wtl>
       if (again) { t->lastgl[which] = 0; t->lastubuf[which] = VK_NULL_HANDLE; t->lasturange[which] = 0; nvc_add(NVC_CACHE, 1); nvmtl_enc78_count(E78C_SETCACHE, 1); return again; } }
-    // <wtl> xe-live bit 8388608 (or NVMTL_SET_NARROW=1): a new set holds only what this pipeline reads, not also every binding the last set held
+    // <wtl> NVMTL_SET_NARROW=1: a new set holds only what this pipeline reads, not also every binding the last set held
     // (which it copied over, descriptor by descriptor, on each new set). Off: the union, as before.
     static int narrowEnv = -1; if (narrowEnv < 0) { const char *e = getenv("NVMTL_SET_NARROW"); narrowEnv = e && e[0] == '1'; }
-    if (live && (narrowEnv || (nvmtl_xe_live_raw() & 8388608u))) live = 0;
+    if (narrowEnv) live = 0;
     // </wtl>
     uint64_t m[4];
     for (int k = 0; k < 4; k++) m[k] = pm[k] | (live ? t->lastw[which][k] : 0);
@@ -5205,18 +5199,17 @@ uint32_t nvmtl_spirv_fetch_mask(const void *code, size_t bytes)
     return m;
 }
 // <wtl> An app's Core Animation shaders declare their target ([[color(n)]] and a texture) and mostly never use it. Off by default:
-// bit 256 of xe-live's second number for the apps, read when each starts, or NVMTL_LIVE_READS=1 for one process. With it a
+// On for the apps unless xe-live says 0, read when each starts; NVMTL_LIVE_READS=0/1 for one process. With it a
 // draw whose shader cannot depend on its target needs no flush before it and is drawn whole, the copy of a target bound as a
 // texture waits for a draw that really samples it, and fills hidden by a later one of the same pass are left out as in WindowServer.
 #include "nvmtl_spirv_live.h"
 _Static_assert(NVMTL_FETCH_BINDING == 192 && NVMTL_STEX_BINDING_NUMBER + NVMTL_NSTEX <= 64 * NVMTL_LIVE_WORDS, "nvmtl_spirv_live() reports these bindings");
 int nvmtl_live_reads(void)
 {
-    extern unsigned nvmtl_xe_live_second(void);   // NVMTLObjects.m
     static _Atomic int on = -1; int v = on;
     if (v < 0) {
         const char *e = getenv("NVMTL_LIVE_READS"), *pn = getprogname();
-        on = v = nvmtl_vk_vendor() == 0x8086 && !(pn && !strcmp(pn, "WindowServer")) && (e && *e ? e[0] == '1' : (nvmtl_xe_live_second() & 256u) != 0);
+        on = v = nvmtl_vk_vendor() == 0x8086 && !(pn && !strcmp(pn, "WindowServer")) && (e && *e ? e[0] == '1' : nvmtl_xe_on_start());
     }
     return v;
 }
@@ -5787,12 +5780,12 @@ static NSData *nvmtl_address_shader_g0(const void *data, size_t len, uint32_t fl
 // data that is 2 bytes, and below 4 the Intel compiler reads each 16-bit value with a message of its own: QuartzCore's video colour
 // conversion re-read ~60 constants for every pixel. A buffer is bound at a multiple of 4 at least, which is all this keeps of the
 // promise; an 8 or 16-byte promise broken by the binding is still not relied on. Same module twice, only the alignment words differ.
-// On by default: xe-live bit 268435456 for WindowServer (for pipelines made from then on), or NVMTL_SAFE_ALIGN4=1.
+// On by default, unless xe-live says 0, for WindowServer (for pipelines made from then on), or NVMTL_SAFE_ALIGN4=1.
 static int nvmtl_align4_on(void)
 {
     static int env = -1, ws;
     if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_SAFE_ALIGN4"); env = e && e[0] == '1'; }
-    return env || (ws && (nvmtl_xe_live_raw() & 268435456u));
+    return env || (ws && nvmtl_xe_on());
 }
 static NSData *nvmtl_align4(NSData *fast, NSData *safe)
 {
@@ -8112,9 +8105,7 @@ static void nvmtl_clear_colour(VkClearColorValue *cv, uint32_t fmt, const float 
 // times a tiled image. On leaving full screen WindowServer redraws each background window whole, 6 to 8 layers of it, into its
 // surface: 7 ms for one window. A pass that clears such a target draws into a pooled tiled image instead, copied into the
 // surface when the pass ends (8 blended layers of 1339x851: 7.8 ms straight, 2.95 ms this way; one layer: 1.6 and 1.27).
-// On by default: xe-live bit 33554432 for WindowServer (re-read every 250 ms), or NVMTL_LINEAR_SHADOW=1 for one process. The other
-// processes, whose windows are drawn the same way: off by default, bit 8192 of the second number, read once.
-extern unsigned nvmtl_xe_live_second(void);   // NVMTLObjects.m
+// On in every process unless xe-live says 0 (WindowServer re-reads it, the others read it once). NVMTL_LINEAR_SHADOW=0 or 1 for one process.
 enum { NVMTL_LSH_MAX = 8, NVMTL_LSH_SEEN = 3 };
 typedef struct { nvk_image img; uint32_t fmt, w, h; int busy; uint64_t used; } nvmtl_lsh_entry;
 static nvmtl_lsh_entry g_lsh[NVMTL_LSH_MAX];
@@ -8124,21 +8115,20 @@ static int nvmtl_lsh_on(void)
     static int env = -1, ws;
     if (env < 0) {
         ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_LINEAR_SHADOW");
-        env = e && *e ? e[0] == '1' : !ws && nvmtl_vk_vendor() == 0x8086 && (nvmtl_xe_live_second() & 8192u);
+        env = e && *e ? e[0] == '1' : !ws && nvmtl_vk_vendor() == 0x8086 && nvmtl_xe_on_start();
     }
-    return env || (ws && (nvmtl_xe_live_raw() & 33554432u));
+    return env || (ws && nvmtl_xe_on());
 }
 // <wtl> A pass that clears a texture larger than its render area must leave all of it cleared, and that was one clear of the whole texture
 // before each such pass: WindowServer draws small steps of its blurs in pieces of large pooled textures, 1.3 ms a request on leaving full
 // screen. When the texture was already cleared whole to the same colour in this command buffer, only the part drawn since needs it.
 // Known only inside one command buffer, and dropped at any image write outside a pass (g_img_wrote). Not for textures a shader can write
-// or whose memory something else may share. Off by default: xe-live bit 134217728 for WindowServer, or NVMTL_PART_CLEAR=1.
+// or whose memory something else may share. Off: NVMTL_PART_CLEAR=1 for one process.
 static pthread_mutex_t g_pclr_lock = PTHREAD_MUTEX_INITIALIZER;
 static int nvmtl_pclr_on(void)
 {
-    static int env = -1, ws;
-    if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_PART_CLEAR"); env = e && e[0] == '1'; }
-    return env || (ws && (nvmtl_xe_live_raw() & 134217728u));
+    static int env = -1; if (env < 0) { const char *e = getenv("NVMTL_PART_CLEAR"); env = e && e[0] == '1'; }
+    return env;
 }
 static int nvmtl_pclr_can(const nvk_image *i)
 { return !i->linear && !i->placed && !i->sparse && !i->storage && !(i->usage & VK_IMAGE_USAGE_STORAGE_BIT) && i->mips <= 1 && i->layers <= 1 && i->samples <= 1 && i->mtl_type == 2; }
@@ -8255,9 +8245,9 @@ static void nvmtl_lsh_finish(nvk_cmdbuf *c)
 // command buffer of its own that goes ahead. Any use of the surface that cannot take the image (a blit, a kernel, its own target as a
 // texture) copies back first and ends it for that command buffer. Copies cost: a frame with one pass is dearer this way, so it is used
 // only while the frames just before it would have gained, measured by the areas they drew.
-// Off by default: bit 4 of the second number in xe-live for WindowServer (re-read every 250 ms); NVMTL_SCREEN_TILED=1 for one process, 2 always.
-// The other processes, for their windows: 3 where the pixels painted say it pays (xg_apptile.h), 4 only counts. Off by default: 524288 and 1048576 of
-// the same number, read once; NVMTL_APP_TILED=1 and 3 for one process, 0 off, 2 (mode 5) always.
+// Off for WindowServer, whose panel surfaces are in tiles themselves where the display can (nvmtl_tile_turn): NVMTL_SCREEN_TILED=1 for one process, 2 always.
+// The other processes, for their windows: where the pixels painted say it pays (xg_apptile.h, mode 3), unless xe-live says 0, read once;
+// NVMTL_APP_TILED=1 and 3 for one process (3 only counts: mode 4), 0 off, 2 (mode 5) always.
 #include "xg_apptile.h"
 static xg_at g_at; static pthread_mutex_t g_at_lock = PTHREAD_MUTEX_INITIALIZER; static int g_at_tell;
 static int nvmtl_scr_on(void)
@@ -8266,13 +8256,13 @@ static int nvmtl_scr_on(void)
     if (env < 0) {
         ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_SCREEN_TILED"); int m = e && (e[0] == '1' || e[0] == '2') ? e[0] - '0' : 0;
         if (!m && !ws && nvmtl_vk_vendor() == 0x8086) {
-            const char *a = getenv("NVMTL_APP_TILED"); const unsigned l = a ? 0 : nvmtl_xe_live_second();
-            g_at_tell = a ? a[0] != '0' : (l & 1048576u) != 0;
-            m = a ? (a[0] == '1' ? 3 : a[0] == '2' ? 5 : a[0] == '3' ? 4 : 0) : (l & 524288u) ? 3 : (l & 1048576u) ? 4 : 0;
+            const char *a = getenv("NVMTL_APP_TILED");
+            g_at_tell = a && a[0] != '0';
+            m = a ? (a[0] == '1' ? 3 : a[0] == '2' ? 5 : a[0] == '3' ? 4 : 0) : nvmtl_xe_on_start() ? 3 : 0;
         }
         env = m;
     }
-    return env ? env : ws && (nvmtl_xe_live2_raw() & 4u);
+    return env;
 }
 static _Atomic uint64_t g_scr_until, g_scr_stat[6];   // until when frames are expected to gain; command buffers seen, with the image, dropped early, Mpx/1000 drawn, copied back, copied in
 static _Atomic uint64_t g_scr_gain, g_scr_why[8];   // command buffers that would gain; those that needed the surface itself, by the first reason (scr_bad), 0 = a pass the image cannot take
@@ -9359,10 +9349,9 @@ void nvmtl_vk_pt_note(nvk_cmdbuf *c, uint32_t fs)
 // NVMTL_PASSTIME=1 is the same for one process.
 static int nvmtl_pt_live(uint64_t now)
 {
-    extern unsigned nvmtl_xe_live2_raw(void);   // NVMTLObjects.m
     static int ws = -1, env; static uint64_t since;
     if (ws < 0) { const char *e = getenv("NVMTL_PASSTIME"), *pn = getprogname(); env = e && *e == '1'; ws = pn && !strcmp(pn, "WindowServer"); }
-    if (!env && (!ws || !(nvmtl_xe_live2_raw() & 131072u))) { since = 0; return 0; }
+    if (!env && (!ws || !(nvmtl_xe_opt() & 131072u))) { since = 0; return 0; }
     if (!since) since = now;
     return now - since < 120000000000ull;
 }
@@ -9391,7 +9380,7 @@ int nvmtl_pt_armed(void)
 // six window-sized layers and then the page tiles, and the sixth is opaque, so the five below it are never seen. The vertices may
 // still change until the commit, so a large rectangle is recorded as an indirect draw, and right before the submission the instance
 // count of each one that a later opaque rectangle of the same pass covers is set to 0. Anything that reads the target in between
-// (framebuffer fetch, its own target as a texture, the end of the pass) starts a new group. On by default: xe-live bit 8192 for
+// (framebuffer fetch, its own target as a texture, the end of the pass) starts a new group. On unless xe-live says 0, for
 // WindowServer, NVMTL_COVERED=1 for one process.
 #define NVMTL_COV_MAX 200
 struct nvmtl_cov { nvk_buffer args; unsigned n, nargs, group; struct { nvmtl_cov_quad q; unsigned group; int arg; } e[NVMTL_COV_MAX]; struct nvmtl_cov *next; };
@@ -9401,7 +9390,7 @@ int nvmtl_vk_cov_on(void)
 {
     static int env = -2, ws;
     if (env == -2) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_COVERED"); env = e && *e ? e[0] == '1' : -1; }
-    return nvmtl_vk_vendor() == 0x8086 && (env >= 0 ? env : ws ? (nvmtl_xe_live_bits() & 8192u) != 0 : nvmtl_live_reads());
+    return nvmtl_vk_vendor() == 0x8086 && (env >= 0 ? env : ws ? nvmtl_xe_on() : nvmtl_live_reads());
 }
 static void nvmtl_cov_break(nvk_cmdbuf *c) { if (c->cov) c->cov->group++; }
 int nvmtl_cov_rect(const nvmtl_cov_quad *q, int cover, int32_t out[4])
@@ -9730,13 +9719,13 @@ static void nvmtl_xe_apply_band(int band)   // nvmtl_submit_mutex held
     }
     if (!r) cur = band;
 }
-// <wtl> xe-live bit 1073741824 for WindowServer or NVMTL_USE_LIST=1: on; bit 2147483648 or NVMTL_USE_LIST=2: check only.
+// <wtl> On for WindowServer unless xe-live says 0, or NVMTL_USE_LIST=1; NVMTL_USE_LIST=2: check only.
 int nvmtl_vk_use_list_mode(void)
 {
     static int env = -1, ws;
     if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_USE_LIST"); env = e && e[0] >= '1' && e[0] <= '2' ? e[0] - '0' : 0; }
     int m = env;
-    if (!m && ws) { const unsigned l = nvmtl_xe_live_raw(); m = l & 2147483648u ? 2 : l & 1073741824u ? 1 : 0; }
+    if (!m && ws) m = nvmtl_xe_on();
     if (!pxe_submit_list || !pxe_list_check || !pxe_unname) m = 0;
     static _Atomic int cur; static _Atomic uint64_t calls;
     const int was = atomic_exchange(&cur, m);
@@ -12810,12 +12799,12 @@ static void pool_buffer_release(nvk_buffer *b)
    shader sees, but an app that makes and frees many small private buffers is the case it was measured for. */
 // <wtl> Every submission lists all the memory the process has allocated, used or not (ANV cannot tell what a shader reaches), and the
 // kernel spends about 2.5 us on each entry. Small images and private buffers sharing blocks make that list shorter and leave nothing
-// out of it. On by default: xe-live bit 536870912 for WindowServer (images and buffers made from then on), or NVMTL_SHARE_MEM=1.
+// out of it. On by default, unless xe-live says 0, for WindowServer (images and buffers made from then on), or NVMTL_SHARE_MEM=1.
 static int nvmtl_share_mem_on(void)
 {
     static int env = -1, ws;
     if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_SHARE_MEM"); env = e && e[0] == '1'; }
-    return env || (ws && (nvmtl_xe_live_raw() & 536870912u));
+    return env || (ws && nvmtl_xe_on());
 }
 // What the list is made of, for the pass profile: live memories by the function that made them, and how many are small enough to share.
 static void nvmtl_mem_census(void)

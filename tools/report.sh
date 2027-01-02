@@ -16,6 +16,10 @@ echo "screens"; system_profiler SPDisplaysDataType 2>/dev/null | grep -E '^ +(Re
 echo "panel"; ioreg -lw0 -r -c XeGfxIntelFramebuffer -d1 2>/dev/null | grep -oE '"XeFB[A-Za-z]+" = "[^"]*"' | sed 's/^/  /'
 ioreg -rc AppleIntelPanelA -d1 2>/dev/null | grep -q AppleIntelPanelA && echo "  PNLF backlight device: yes" || echo "  PNLF backlight device: no"
 echo "boot args (xegfx only): $(s kern.bootargs | tr ' ' '\n' | grep -E '^-?xe(gfx|intelfb)' | tr '\n' ' ')"
+# macOS reads -name as a switch and name=value as a value: a dash too many or too few, and nobody sees the argument
+dashes() { tr ' ' '\n' | sed -nE -e 's/^-((xegfx|xeintelfb|nvrm|nvreg|hc)[A-Za-z0-9_]*=.*)$/  -\1 is read by nobody: write \1/p' -e 's/^-(xefbsleep)=.*$/  -\1= is read by nobody: write -\1/p' \
+  -e 's/^(xefbsleep|xegfx(off|no[a-z0-9]+|vm[a-z]+|airplay|chunk)|xeintelfb(off|nobl|nomodes)|hc(off|tput|lpe|schedoff|perfoff)|nvoff)$/  \1 is read by nobody: write -\1/p'; }
+s kern.bootargs | dashes
 nv() { nvram "$1" 2>/dev/null | awk -F'\t' '{print $2}'; }
 L=$(ls -d /Library/XeGfx-G15/logs/*/guarda.log 2>/dev/null | tail -3 | tr '\n' ' ')
 echo "start guard: xegfx-boot-starts $(nv xegfx-boot-starts), xeintelfb-starts $(nv xeintelfb-starts) | last word: $([ -z "$L" ] || grep -hE '[0-9] (NAO )?CONFIRMADO' $L 2>/dev/null | tail -1)"

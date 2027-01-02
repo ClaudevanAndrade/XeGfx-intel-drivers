@@ -71,7 +71,7 @@ done
 L="$P/NVMTLDriverXe.bundle/Contents/MacOS/air-runtime/libLLVM.dylib"
 python3 -I "$R/build/llvm_alone.py" "$N/MacOS/air-runtime/libLLVM.dylib" "$L" || { echo "ERRO: libLLVM nao isolado"; exit 1; }
 codesign -f -s - "$L" 2>/dev/null; codesign --verify --strict "$L" || exit 1
-printf 'libLLVM.dylib was changed for XeGfx (build/llvm_alone.py): its weak symbols are bound to the library itself instead of being shared\nwith the other LLVM libraries of the process. No code was changed. The license is in LLVM-LICENSE.txt.\n' > "$P/NVMTLDriverXe.bundle/Contents/Resources/air-runtime/LLVM-CHANGES.txt"
+printf 'libLLVM.dylib was changed for XeGfx (build/llvm_alone.py): its weak symbols are bound to the library itself instead of being shared\nwith the other LLVM libraries of the process, except operator new and delete. No code was changed. The license is in LLVM-LICENSE.txt.\n' > "$P/NVMTLDriverXe.bundle/Contents/Resources/air-runtime/LLVM-CHANGES.txt"
 # o Mesa do pacote tem de ter todas as funcoes que o plugin procura nele (em 25/12 saiu um pacote com o Mesa anterior)
 for f in $(grep -oE '"xegfx_anv_[a-z_]+"' "$R/plugin/nvmtl_vk.c" | tr -d '"' | sort -u); do
   nm -gU "$XB/userland/lib/libvulkan_intel.dylib" | grep -q "_$f\$" || { echo "ERRO: userland/lib/libvulkan_intel.dylib nao tem $f: copie o Mesa novo de userland-prova/lib"; exit 1; }

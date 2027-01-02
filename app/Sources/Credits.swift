@@ -11,6 +11,7 @@ private let credits = [
     Credit(id: "Lilu", by: "Acidanthera", text: Loc("A base do AMFIAnchor e do IntelHybridCores no kernel.", "What AMFIAnchor and IntelHybridCores stand on in the kernel."), license: "BSD-3-Clause", url: "https://github.com/acidanthera/Lilu"),
     Credit(id: "IntelHybridCores", by: "rodgod-rr", text: Loc("Núcleos P e E no macOS.", "P and E cores on macOS."), license: "MIT", url: "https://github.com/rodgod-rr/IntelHybridCores"),
     Credit(id: "Linux i915", by: "Intel Corporation", text: Loc("O driver da GPU e a lista de modelos deste app.", "The GPU driver itself and this app's list of models."), license: "MIT", url: "https://gitlab.freedesktop.org/drm/i915/kernel"),
+    Credit(id: "简体中文", by: "ARMINCHEN789", text: Loc("Traduziu este app para o chinês simplificado.", "Translated this app into Simplified Chinese."), license: "", url: "https://github.com/ARMINCHEN789"),
 ]
 struct CreditsView: View {
     var body: some View {

@@ -5,8 +5,8 @@ laptops. Linux's i915 driver runs inside the macOS kernel, and Metal goes throug
 It replaces WhateverXe and Apple's `AppleIntelTGLGraphics`. Kernel extensions, Metal plugin, shader translator and the video
 decoders and encoders are all in this repository.
 
-It is developed on a Dell G15 5530 (Raptor Lake-HX, `8086:a78b`) and also works on an Alder Lake laptop (`8086:46a8`).
-Other GPUs may have problems nobody has found yet: see [which GPUs](#which-gpus). The driver itself is generic. Everything specific to that laptop is
+It is developed on a Dell G15 5530 (Raptor Lake-HX, `8086:a78b`), and users run it on other laptops and desktops from Tiger Lake to Raptor Lake: see [which GPUs](#which-gpus).
+A GPU that is not in that list may have problems nobody has found yet. The driver itself is generic. Everything specific to that laptop is
 in [`g15/`](g15/). It continues [gupaixao/xegfx-g15-5530](https://github.com/gupaixao/xegfx-g15-5530), which is built on
 [watchthelight-labs/WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx).
 
@@ -15,14 +15,14 @@ in [`g15/`](g15/). It continues [gupaixao/xegfx-g15-5530](https://github.com/gup
 - Changes: [CHANGELOG.md](CHANGELOG.md). Downloads: the [releases page](https://github.com/rodgod-rr/XeGfx-intel-drivers/releases)
 - Known problems: [KNOWN-ISSUES.md](KNOWN-ISSUES.md)
 - Installing with the app, XeGfx Setup (also diagnosis, updates, test EFI, rescue stick, monitor): [docs/APP.md](docs/APP.md)
-- Installing by hand, and every boot argument: [docs/INSTALL.md](docs/INSTALL.md) ([简体中文](docs/INSTALL.zh-CN.md), up to 0.3.0)
+- Installing by hand, and the boot arguments: [docs/INSTALL.md](docs/INSTALL.md) ([简体中文](docs/INSTALL.zh-CN.md))
 - How it works: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)
 - Contributing and test reports: [CONTRIBUTING.md](CONTRIBUTING.md)
 
 | | |
 |---|---|
-| macOS | 26 Tahoe, x86_64 (built and tested on 26.7.3, 25G342; users also report 26.7.4, 25G429, and 26.7.5, 25G450) |
-| GPUs | Intel Xe (gfx 12) iGPUs from Tiger Lake on; working on Raptor Lake-HX `a78b` and Alder Lake-U `46a8` |
+| macOS | 26 Tahoe, x86_64 (built on 26.7.3, 25G342; tested on 26.7.3 and 26.7.5, 25G450; users also report 26.7.4, and Sequoia 15.8.3 and 15.8.4) |
+| GPUs | Intel Xe (gfx 12) iGPUs from Tiger Lake on; reported working on Tiger, Alder and Raptor Lake: [the list](#which-gpus) |
 | Metal | through ANV (Mesa's Vulkan driver), with NullMoth's Metal plugin and translator |
 | Video | H.264, HEVC (Main, Main 10), VP9 and AV1 (Main, 8 and 10 bit) decoding on the Intel video engine, through VideoToolbox. H.264 and HEVC (8 and 10 bit) encoding on the same engine. AV1 film grain is not added: this GPU generation's video engine has no film grain synthesis. In Safari it needs XeGfxWebKit |
 | Display | built-in panel with every refresh rate, vblank and brightness; colour profile and Night Shift on the display engine; optional HiDPI modes; screen power saving (PSR1, DC5/DC6) |
@@ -44,7 +44,7 @@ WindowServer ─► XeGfxAccel (composited frames, zero-copy scan-out) ─► Xe
 | Display policy shim | `/Library/Extensions/XeGfxAGDC.kext` | `kexts/XeGfxAGDC` (from NullMoth) |
 | Metal plugin | `/Library/GPUBundles/NVMTLDriverXe.bundle` | `plugin/` (from NullMoth 3.4.1) |
 | Shader translator | `/Library/GPUBundles/nvmtl-xe/libnvmtl_translate.dylib` | `translator/` (LGPL-3.0, based on metal2vulkan) |
-| Vulkan driver (ANV) and libdrm | `/Library/GPUBundles/nvmtl-xe/` | `userland/` (patches on Mesa and libdrm) |
+| Vulkan driver (ANV) and libdrm | `/Library/GPUBundles/nvmtl-xe/` | `package/patches/` and `userland/` (patches on Mesa and libdrm) |
 | VideoToolbox decoders and encoders | `/Library/GPUBundles/nvmtl-xe/libnmxvt.dylib` | `video/` |
 | GuC and HuC firmware | inside `XeGfx.kext` | Intel, unmodified (linux-firmware `i915/`) |
 | Safari's GPU process (video in Safari) | `XeGfxWebKit.kext`, loaded by OpenCore after Lilu | `kexts/XeGfxWebKit` |
@@ -58,7 +58,7 @@ The easiest way is **XeGfx Setup**, the app on the [releases page](https://githu
 Mac, prepares the test EFI, installs and updates the driver, and makes a rescue stick. The full guide is [docs/APP.md](docs/APP.md).
 
 The kexts match only a fake device ID (`ffff`), so on a normal boot none of them takes the GPU. A second OpenCore EFI, on a USB stick,
-gives the iGPU that ID and adds `-xegfxteste xegfxboot=1`. If you boot without the stick, your Mac starts as before.
+gives the iGPU that ID and adds `xegfxboot=1`. If you boot without the stick, your Mac starts as before.
 
 **First installation**
 
@@ -116,6 +116,7 @@ Do not run `spindump` or `stackshot` while the driver is loaded: they have panic
 | `xegfxdual` | dual GPU: absent = automatic (on when another GPU has a Metal driver), `0` = off, `1` = on |
 | `xeintelfbpower=<bits>` | screen power saving at boot, the same bits as `debug.xefb_power` (CHANGELOG 0.1.1); 249881 on the G15 |
 | `-xegfxnoflip` | copies each composited frame to the panel instead of scanning it out directly (the default before 0.1.3) |
+| `xegfxflippause=0` | on a fast panel set to a slower rate (120 Hz at 60 or 48), polls for each frame as up to 0.3.1 instead of sleeping until it is shown; `debug.xeaccel_iop_xe_flip_pause` until the next start |
 | `-xegfxnochunk` | allocates GPU object pages one at a time, as before 0.1.3 |
 | `xegfxagdc_scaled=0` | macOS copies the whole screen once more per frame in every resolution but the panel's own, as up to 0.3.0; try it if the picture is wrong only there |
 | `-xegfxnoaging` | the GPU's queue as up to 0.3.0: behind heavy programs an ordinary one can wait 2 s (`debug.xegfx_aging`) |
@@ -137,14 +138,14 @@ Do not run `spindump` or `stackshot` while the driver is loaded: they have panic
 
 ### If parts of the screen are black or missing
 
-Seven switches that make the desktop cheaper are on by default since 0.1.6, and since 0.3.1 also the ones that let an app go
-on without waiting for the GPU and cut CPU work per frame. This turns them all off, without a restart; then please [tell us](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues):
+XeGfx makes the desktop cheaper in many ways: colour compression, a panel and windows drawn in tiles, apps that do not wait for
+the GPU, less CPU work per frame. This turns all of it off. Most of it stops at once, the rest after a restart; then please [tell us](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues):
 
 ```
 echo 0 | sudo tee /Library/GPUBundles/nvmtl-xe/xe-live
 ```
 
-`sudo rm /Library/GPUBundles/nvmtl-xe/xe-live` turns them on again.
+`sudo rm /Library/GPUBundles/nvmtl-xe/xe-live` turns it on again.
 
 More in [docs/INSTALL.md](docs/INSTALL.md).
 
@@ -155,7 +156,7 @@ drives the panel and composites the desktop. An app that picks the NVIDIA GPU dr
 frames. Sleep and wake work with both drivers loaded, and none of this needs a change to NullMoth. The Intel device reports itself as the low-power one, as on Apple's dual-GPU Macs. The Intel
 video decoder ranks above NVIDIA's, so playing a video does not use the NVIDIA GPU.
 
-**From 0.3.1 the NVIDIA GPU can sleep when no app uses it (GC6). This is a beta: off by default, and tested on one laptop only.** It needs
+**From 0.3.1 the NVIDIA GPU can sleep when no app uses it (GC6). This is a beta: off by default, and tested on two laptops.** It needs
 the two NullMoth kexts in the zip and the boot argument `nvrmgc6=1`: see [GC6](docs/INSTALL.md#gc6-for-the-nvidia-gpu-beta). The official
 NullMoth 3.4.1 does not have it: with that one the NVIDIA GPU stays on when idle, unless you use its own power-off (`nvrtd3=1`, see its docs),
 which we have not tested with XeGfx.
@@ -164,13 +165,14 @@ which we have not tested with XeGfx.
 
 | GPU | Status |
 |---|---|
-| Raptor Lake-HX `a78b` | **works on one machine** (Dell G15 5530, macOS 26) |
+| Raptor Lake-HX `a78b` | works on two machines (Dell G15 5530, in daily use, macOS 26; Jiguang X 2024 with an i7-14650HX, 2560x1600, macOS 26, [issue 56](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/56), and 15.8.4, [issue 57](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/57)) |
 | Meteor Lake, Arrow Lake | not tested here; [WTLIntelGfx reports](docs/README-WTLIntelGfx.md) working desktops |
 | Alder Lake-U `46a8` | works on three machines (ASUS Vivobook 15, [issue 1](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/1); Dell Latitude 7430, [issue 9](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/9); Acer Aspire 3 A315-59, [issue 33](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/33); macOS 26) |
-| Raptor Lake-P `a7a0` | works on three machines (Dell XPS 13 9320, [issue 15](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/15); Infinix ZeroBook 13, [issue 16](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/16); a B760 desktop board with an i7-1370P and a 4K display over DisplayPort, [issue 34](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/34); macOS 26); do not let it sleep in S3 yet: the picture does not come back |
-| Alder Lake-H `46a6` | works on four machines (Honor MagicBook V14 2022, macOS 26, [issue 17](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/17); ASUS Zenbook 14 UX3402ZA, macOS 26, [issue 22](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/22); ASUS ROG Zephyrus M16, macOS 26, [issue 6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6); ASUS VivoBook K3502ZA, macOS 15.8.4, 0.3.0 included, [issue 13](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/13)) |
+| Raptor Lake-P `a7a0` | works on three machines (Dell XPS 13 9320, [issue 15](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/15); Infinix ZeroBook 13, [issue 16](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/16); a B760 desktop board with an i7-1370P and a 4K display over DisplayPort, [issue 34](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/34); macOS 26); sleep in S3 needs 0.3.2 or newer, and is still being tested: up to 0.3.1 the picture did not come back ([issue 39](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/39)) |
+| Raptor Lake-U `a7a1` | works on one machine (Dell 3450, macOS 26, [issue 49](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/49)) |
+| Alder Lake-H and P `46a6` | works on six machines (Honor MagicBook V14 2022, macOS 26, [issue 17](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/17); ASUS Zenbook 14 UX3402ZA, macOS 26, [issue 22](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/22); ASUS ROG Zephyrus M16, macOS 26, [issue 6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6); ASUS VivoBook K3502ZA, macOS 15.8.4, 0.3.0 included, [issue 13](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/13); a laptop with an i9-12900H, 2560x1600, macOS 15.8.3, [issue 55](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/55); Dell Inspiron 13 5320 with an i7-1260P, 2560x1600, macOS 26, [issue 58](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/58), where 0.3.1 needs `DisableIoMapper` in OpenCore) |
 | Alder Lake-H `46a3` | one report of a working desktop, with v0.2.2-beta.1 and the owner's own change to the framebuffer kext (Acer Aspire 5 A515-57, macOS 26, [issue 14](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/14)) |
-| Tiger Lake `9a49` | works on one machine since 0.1.5 (Lenovo IdeaPad 5 14ITL05, macOS 15.8.4, [issue 2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)) |
+| Tiger Lake `9a49` | works on four machines (Lenovo IdeaPad 5 14ITL05, macOS 15.8.4, [issue 2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2); Huawei MateBook D 15 2021, macOS 26, [issue 47](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/47); Lenovo ThinkPad X1 Yoga Gen 6, 3840x2400, macOS 26, [issue 48](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/48), and 15.8.3, [issue 53](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/53); Intel NUC11PAHi5, external display only, [issue 42](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/42)); on a Dell Inspiron 3501 the GPU was lost after a sleep ([issue 44](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/44)) |
 | Other Alder and Raptor Lake, Rocket Lake | not tested |
 
 A GPU is marked as working only after someone has run it. [Tell us about yours](CONTRIBUTING.md), also when it failed:
@@ -184,7 +186,7 @@ The problems we know about are listed in [KNOWN-ISSUES.md](KNOWN-ISSUES.md). Rea
 
 [g15/compilar](g15/compilar) has the order. Briefly: `g15/compilar/fontes.sh` fetches the sources at the pinned
 revisions, `build/build_xegfx.sh` and the other `build/build_*.sh` build the kexts, plugin and translator,
-`g15/compilar/mesa.sh` builds Mesa and libdrm with the patches in `userland/`, and `tools/release.sh <version>` makes
+`g15/compilar/mesa.sh` builds Mesa and libdrm with the patches in `package/patches/`, and `tools/release.sh <version>` makes
 the zip from a tested package. More in [CONTRIBUTING](CONTRIBUTING.md).
 
 ## Credits
@@ -194,7 +196,7 @@ installer), [samwu07](https://github.com/samwu07), [Fromnowon](https://github.co
 [GeekAudio](https://github.com/GeekAudio), [NullMoth Systems](https://github.com/nullmoth/nvidia-macos-driver),
 [acidanthera](https://github.com/acidanthera/WhateverGreen), b00t0x (the WhateverXe sandbox hook behind XeGfxWebKit),
 [ClaudevanAndrade](https://github.com/ClaudevanAndrade) (found why the installer left Apple kexts out, issue 5; HDMI on Tiger
-Lake, proposed in issue 11) and [rodgod-rr](https://github.com/rodgod-rr). More in the [upstream README](docs/README-WTLIntelGfx.md). Third-party code:
+Lake, proposed in issue 11), [ARMINCHEN789](https://github.com/ARMINCHEN789) (the app in Simplified Chinese) and [rodgod-rr](https://github.com/rodgod-rr). More in the [upstream README](docs/README-WTLIntelGfx.md). Third-party code:
 NullMoth (Metal plugin, accelerator and AGDC kexts), Mesa and libdrm, drm-kmod, Linux i915, FreeBSD LinuxKPI,
 metal2vulkan, Intel GuC/HuC firmware.
 

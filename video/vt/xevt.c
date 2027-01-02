@@ -640,5 +640,5 @@ __attribute__((visibility("default"))) int32_t NMXVT_Register(int rating)
 __attribute__((constructor)) static void inserted(void)
 {
     const char *l = getenv("DYLD_INSERT_LIBRARIES");
-    if (l && strstr(l, "libnmxvt")) NMXVT_Register(1200);
+    if (l && strstr(l, "libnmxvt")) { extern void NMXVT_LowLatency(int on); NMXVT_Register(1200); NMXVT_LowLatency(0); }
 }

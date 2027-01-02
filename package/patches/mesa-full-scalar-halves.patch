@@ -1,0 +1,64 @@
+A uniform 16-bit half is written as a whole register, so that copy propagation can remove the copy (XEGFX_FULL_SCALAR_HF, on unless 0).
+WindowServer's video colour shader goes from 200 to 149 instructions and from 0.68 to 0.56 ns a pixel on the UHD, same picture.
+
+--- a/src/intel/compiler/brw/brw_compiler.c
++++ b/src/intel/compiler/brw/brw_compiler.c
+@@ -271,6 +271,8 @@
+    bits++;
+    insert_u64_bit(&config, compiler->merge_constant_tables);
+    bits++;
++   insert_u64_bit(&config, compiler->full_scalar_halves);
++   bits++;
+    insert_u64_bit(&config, compiler->optimistic_simd_heuristic);
+    bits++;
+ 
+--- a/src/intel/compiler/brw/brw_compiler.h
++++ b/src/intel/compiler/brw/brw_compiler.h
+@@ -89,6 +89,11 @@
+    bool merge_constant_tables;
+ 
+    /**
++    * XeGfx: write a uniform 16-bit half as a whole register, so that copy propagation can remove it.
++    */
++   bool full_scalar_halves;
++
++   /**
+     * Should DPAS instructions be lowered?
+     *
+     * This will be set for all platforms before Gfx12.5. It may also be set
+--- a/src/intel/compiler/brw/brw_from_nir.cpp
++++ b/src/intel/compiler/brw/brw_from_nir.cpp
+@@ -1480,10 +1480,18 @@
+ 
+    case nir_op_unpack_32_2x16_split_x:
+    case nir_op_unpack_32_2x16_split_y: {
+-      if (instr->op == nir_op_unpack_32_2x16_split_x)
+-         bld.MOV(result, subscript(op[0], BRW_TYPE_UW, 0));
++      const unsigned half = instr->op == nir_op_unpack_32_2x16_split_x ? 0 : 1;
++      /* XeGfx: a scalar 16-bit result written with SIMD8 covers half a GRF,
++       * so is_partial_write() is true, the MOV is never a def and neither
++       * copy propagation pass looks through it: every uniform half costs one
++       * MOV and one whole GRF.  Writing the full GRF makes the MOV
++       * propagatable; the replicated value is the same in every channel.
++       */
++      if (result.is_scalar && devinfo->ver < 20 &&
++          ntb.s.compiler->full_scalar_halves)
++         bld.exec_all().group(16, 0).MOV(result, subscript(op[0], BRW_TYPE_UW, half));
+       else
+-         bld.MOV(result, subscript(op[0], BRW_TYPE_UW, 1));
++         bld.MOV(result, subscript(op[0], BRW_TYPE_UW, half));
+       break;
+    }
+ 
+--- a/src/intel/vulkan/anv_physical_device.c
++++ b/src/intel/vulkan/anv_physical_device.c
+@@ -3264,6 +3264,9 @@
+    {
+       const char *merge = os_get_option("XEGFX_CONST_TABLES");
+       device->compiler->merge_constant_tables = merge && merge[0] == '1';
++      /* on unless asked otherwise */
++      const char *halves = os_get_option("XEGFX_FULL_SCALAR_HF");
++      device->compiler->full_scalar_halves = !halves || halves[0] != '0';
+       const char *light = os_get_option("XEGFX_LIGHT_BARRIERS");
+       anv_xegfx_light_barriers = light && light[0] == '1';
+    }

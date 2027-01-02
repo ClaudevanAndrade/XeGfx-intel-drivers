@@ -6,6 +6,15 @@ rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"; cp -R vendor/
 # rcodesign 0.29.0 is not in git (22 MB): RCODESIGN=<the universal binary of its release>
 R=${RCODESIGN:-../rcodesign-0.29.0/x/apple-codesign-0.29.0-macos-universal/rcodesign}; lipo -thin x86_64 "$R" -output "$A/Contents/Resources/rcodesign"
 [ "$(shasum -a 256 "$A/Contents/Resources/rcodesign" | cut -d' ' -f1)" = "$(sed -n 's/^let rcodesignSum = "\([0-9a-f]*\)".*/\1/p' Sources/Signer.swift)" ] || { echo "rcodesign is not the expected one"; exit 1; }
+# this Mac's folders inside the kexts we built: replaced byte for byte, same length, and the kext signed again (as in the driver's tools/release.sh)
+for k in "$A"/Contents/Resources/*.kext; do
+  if grep -rqaF "$HOME" "$k"; then
+    find "$k" -type f -print0 | xargs -0 python3 -I -c 'import sys; h=sys.argv[1].encode(); n=(b"/build"+b"/"*len(h))[:len(h)]
+for p in sys.argv[2:]:
+    b=open(p,"rb").read()
+    if h in b: open(p,"wb").write(b.replace(h,n))' "$HOME"; codesign -f -s - "$k" 2>/dev/null; codesign --verify --strict "$k"
+  fi
+done
 swiftc -O -framework IOKit -parse-as-library -swift-version 5 -target x86_64-apple-macos13.0 -import-objc-header Sources/Bridge.h Sources/*.swift -o "$A/Contents/MacOS/XeGfxSetup"
 cat > "$A/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>

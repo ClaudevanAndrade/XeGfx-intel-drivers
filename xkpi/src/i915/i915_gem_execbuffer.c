@@ -2774,8 +2774,11 @@ eb_select_engine(struct i915_execbuffer *eb)
 	 * EIO if the GPU is already wedged.
 	 */
 	err = intel_gt_terminally_wedged(ce->engine->gt);
-	if (err)
+	if (err) {
+		if (err == -EIO)
+			xg_revive_kick();	/* <wtl/> */
 		goto err;
+	}
 
 	if (!i915_vm_tryget(ce->vm)) {
 		err = -ENOENT;

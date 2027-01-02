@@ -123,4 +123,17 @@ template <class H> static void xifbDc13Up(H &h, XifbDc13 &d, const XifbPhy *phy 
 }
 // from panelUp(), where the timings go back
 template <class H> static void xifbDc13Pipe(H &h, XifbDc13 &d) { xifbDc13Put(h, d, kXifbDc13Pipe, d.pipe, XIFB_DC13_N(kXifbDc13Pipe)); d.owed = false; }
+
+// Some firmware starts transcoder A as a follower of the CMTG, a timing generator apart from the transcoders'. S3 stops the CMTG,
+// and pipe[] gives the "follow it" bit back: the link trains, the transcoder waits for a start that never comes and no frame is
+// sent (issue 39: XPS 13 9320, 60404 = 8, 6fa88 on before S3 and 0 after it). The driver has no use for the CMTG, nor has i915,
+// where leaving it takes a modeset: so from panelUp(), with the transcoder still off, and with the port's PLL on, which clocks
+// the CMTG's registers. One that runs is left alone. Returns what TRANS_DDI_FUNC_CTL2 held, 0 where nothing was done.
+static constexpr uint32_t kXifbFuncCtl2 = 0x60404, kXifbCmtgCtl = 0x6fa88, kXifbCmtgFollow = 1u << 3;
+template <class H> static uint32_t xifbCmtgLeave(H &h) {
+    const uint32_t c = h.rd(kXifbFuncCtl2);
+    if (c == ~0u || !(c & kXifbCmtgFollow) || (h.rd(kXifbCmtgCtl) & (1u << 31))) return 0;   // ~0: nothing answers
+    h.wr(kXifbFuncCtl2, c & ~kXifbCmtgFollow);
+    return c;
+}
 #endif

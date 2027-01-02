@@ -35,7 +35,7 @@ The app checks the Mac when it opens. This only reads; nothing is changed.
 - **Not for this Mac**: the app does not offer it.
 
 **Send report…** shows the whole text first. Then it copies the text and opens the GitHub form; you paste, read and publish it yourself. Serial
-numbers, UUIDs, addresses, and user and computer names are taken out. **Show files** opens the folder with `report.txt` and, when no check failed, `machine.json`.
+numbers, UUIDs, addresses, and user and computer names are taken out. If one of the last 8 starts with the driver did not reach a working desktop, the report also says how far it got, with the end of the driver's log and the reason WindowServer closed. **Show files** opens the folder with `report.txt` and, when no check failed, `machine.json`.
 
 ## Install
 
@@ -49,7 +49,7 @@ numbers, UUIDs, addresses, and user and computer names are taken out. **Show fil
 The app compares the download with the checksum on GitHub and rehearses the installation before the real one. The first start after an update is slower, because the shaders are compiled again.
 
 - **The driver works only with an EFI prepared for it.** On a first installation, prepare a [test EFI](#test-efi) too. The [README](../README.md#install) has the whole order.
-- **AMFI:** the driver has no Apple signature. If this Mac would refuse it, the app does not install it. It needs [this Mac's own key](#run-the-driver-with-amfi-on), AMFIPass, or AMFI turned off.
+- **AMFI:** the driver has no Apple signature. If this Mac would refuse it, the app does not install it. It needs [this Mac's own key](#run-the-driver-with-amfi-on), or AMFI turned off with `amfi_get_out_of_my_way=1`. **AMFIPass alone is not enough**: in every report that had only it, the driver did not come up.
 - **Your own certificate:** if the Mac accepts only your own signature, the app asks for your signing script. The script gets the files as arguments and
   runs as administrator. The app tries it on a throwaway file first and stops if the file is not signed.
 - **Remove…** takes the driver out with the driver's own script. An EFI prepared for XeGfx then starts without acceleration on the Intel GPU.
@@ -59,7 +59,7 @@ The app compares the download with the checksum on GitHub and rehearses the inst
 AMFI is the macOS protection that checks signatures. Many hackintoshes turn it off with `amfi_get_out_of_my_way=1`. The app can sign the driver with a key made on
 this Mac instead, and [AMFIAnchor](https://github.com/b00t0x/AMFIAnchor), by b00t0x, makes AMFI accept that key. This is optional. The EFI needs Lilu 1.7.2 or newer.
 
-**All four steps worked on the test laptop, from a USB stick, and so did an update of the driver after them. No other Mac has done them yet, so use a stick and keep your working EFI as it is.** The box **Driver signature, with AMFI on** marks each step only after it checked it on this Mac:
+**All four steps worked on the test laptop, from a USB stick, and so did an update of the driver after them. A user runs the driver with the app's key and AMFI on, on another laptop ([#44](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/44)). Use a stick all the same, and keep your working EFI as it is.** The box **Driver signature, with AMFI on** marks each step only after it checked it on this Mac:
 
 1. **Make the key…** and type your password. The key stays in `/Library/Application Support/XeGfx Setup Signing`. Only the administrator can read it, and it never leaves the Mac.
 2. In the [test EFI](#test-efi), turn on **Signature with AMFI on**, prepare the stick, and start from it. AMFI is still off at this point.
@@ -69,6 +69,7 @@ this Mac instead, and [AMFIAnchor](https://github.com/b00t0x/AMFIAnchor), by b00
 - The app keeps the argument while AMFI would refuse something, and names it. Another GPU's driver without a certificate is one example.
 - If the screen stays black, start without the stick: the internal disk's EFI still has AMFI off.
 - After a good test, copy the EFI to the internal disk yourself. The app never does it.
+- **With AMFIPass in the EFI, AMFIAnchor and `XeGfxSetupAnchor.kext` must come before it** in `Kernel -> Add`, or AMFIAnchor does not install itself and AMFI refuses the signed driver. The app puts them there since 0.3.1-2 and 0.3.2-beta.2-2; before, it put them last. An EFI prepared by an older app needs **Undo everything** and a new preparation.
 - AMFIAnchor's own documentation says that a restart sometimes froze in its tests, with the cause unknown.
 - A Mac that already has its own certificate does not need this. To remove the key, first put `amfi_get_out_of_my_way=1` back and restart, then delete that folder and install the driver again.
 
@@ -178,7 +179,7 @@ If the message says **FAILED**, the computer did not accept the change. Nothing 
 
 It never writes to the internal disk's EFI, never turns off SIP or AMFI, and never uploads anything. The **Credits** tab names the projects inside the app and shows their licences.
 
-**Tested so far, on one Mac (Dell G15 5530):** the diagnosis, the monitor, the menu bar, the preparation and undo of an EFI folder, both rescue entries in the OpenCore
+**Tested so far on the Dell G15 5530** (users send reports made with the app from other laptops too)**:** the diagnosis, the monitor, the menu bar, the preparation and undo of an EFI folder, both rescue entries in the OpenCore
 menu, installing and updating the driver, making a rescue stick, whose files were checked, moving the display with Mux Switch, and the driver signed with the app's key and started with AMFI on. **Not confirmed yet:** starting a Mac from a
 rescue stick made entirely by the app, and a first installation on a Mac that never had XeGfx.
 

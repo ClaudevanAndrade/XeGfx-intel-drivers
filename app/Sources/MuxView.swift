@@ -58,7 +58,7 @@ import SwiftUI
         Task { @MainActor in
             do {
                 if put {
-                    let how = await Task.detached { readSigning() }.value; let own: String?
+                    let how = await Task.detached { readSigning(kexts: true) }.value; let own: String?
                     switch how { case .adHoc: own = nil; case .appKey: own = keyHome + "/sign.sh"
                     case .own where FileManager.default.isReadableFile(atPath: signer): own = signer
                     case .own: throw EFIError("Escolha antes, na aba Instalar, o script que assina neste Mac.", "First choose this Mac's signing script, in the Install tab.")

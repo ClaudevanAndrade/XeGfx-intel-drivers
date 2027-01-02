@@ -60,7 +60,7 @@ static inline void *nvmtl_buf_cpu(NVMTLBuffer *b) { nvmtl_buf_settle(b); if (b->
   BOOL _hostImg;   // the image itself lives in those pages: no copies in or out
   uint32_t _farSeed; BOOL _farLooked, _farHeld;   // <wtl/> nvmtl_surface_fetch: the seed last looked at, and whether another GPU ever held it
   nvk_buffer _hostPages;   // this surface's pages imported for the host copies (nvmtl_host_pages), kept while they hold
-  uint64_t _hkeepAt, _hkeepBytes;   // <wtl> host-import keep (xe-live 2097152): when last wrapped, and the surface's size </wtl>
+  uint64_t _hkeepAt, _hkeepBytes;   // <wtl> host-import keep: when last wrapped, and the surface's size </wtl>
   BOOL _stex;
   uint64_t _resid;
   NSUInteger _usage;
@@ -120,9 +120,7 @@ static inline uint32_t nvmtl_vk_layers_for_desc(uint32_t t, uint32_t n, uint32_t
   NSUInteger _airSize, _airAlign;
 } @end
 extern id gNVMTLMainDevice;
-enum { NVMTL_SD_WRAP, NVMTL_SD_PASS, NVMTL_SD_PASS_VIEW, NVMTL_SD_READ, NVMTL_SD_KINDS };
-static void nvmtl_surf_diag(IOSurfaceRef surf, const void *root, unsigned kind);   // <wtl/> NVMTLObjects.m
-unsigned nvmtl_xe_live2_raw(void);
+int nvmtl_xe_on(void), nvmtl_xe_on_start(void), nvmtl_xe_measure(void); unsigned nvmtl_xe_opt(void), nvmtl_xe_opt_start(void);
 static int nvmtl_tile_born(IOSurfaceRef surf, uint32_t w, uint32_t h, uint32_t bpp, size_t row);   // <wtl/> NVMTLObjects.m
 @interface NVMTLLibrary : NSObject <MTLLibrary> { @public NSDictionary<NSString *, NSData *> *_fns; NSMutableDictionary<NSString *, NSData *> *_compiledFns; NSDictionary<NSString *, NSString *> *_stages, *_airs; NSArray<NSString *> *_externs;
   NSData *_raw; id _appleTwin; BOOL _twinTried; NSString *_rawPath; } @end
@@ -317,7 +315,7 @@ void nvmtl_texture_desc_swizzle(NVMTLTexture *t, MTLTextureDescriptor *d);
 @interface NVMTLLibrary () { @public NSString *_label; } @end
 @interface NVMTLCommandQueue () { @public NSString *_label; } @end
 // Intel: what setGPUPriority: and setBackgroundGPUPriority: were given, plus one; 0 = never set
-@interface NVMTLCommandQueue () { @public _Atomic unsigned _gpuPri, _bgPri; _Atomic BOOL _bandSaid; } - (int)nvmtlBand; @end
+@interface NVMTLCommandQueue () { @public _Atomic unsigned _gpuPri, _bgPri; } - (int)nvmtlBand; @end
 @interface NVMTLCommandBuffer () { @public NSString *_label; uint64_t _rep; } @end
 @interface NVMTLCommandBuffer () { @public NSMutableSet *_stTwins; } @end
 @interface NVMTLTexture () { @public nvk_image _stTwin; BOOL _stTwinTried; BOOL _mipsWritten; } @end

@@ -212,10 +212,12 @@ pub(in crate::passes) fn lower_sample(
                 ));
             }
             if pixel_linear && !arrayed && dim == Dim::Dim2D {
-                if let Some(uv) = pixel_linear_hw_coord(ctx, sampler_state, img, coord, args, &mut out) {
+                let level = if ctx.stage == Stage::Fragment { level_zero_args(ctx, args) } else { Some(args.to_vec()) };
+                if let Some((mut hw_args, uv)) = level.and_then(|hw_args| {
+                    pixel_linear_hw_coord(ctx, sampler_state, img, coord, args, &mut out).map(|uv| (hw_args, uv))
+                }) {
                     // The sampler behind a pixel-coordinate Metal sampler is a normalized VkSampler with the same filter
                     // and address modes, so the hardware filter at uv = coord / size gives the pixel-space result.
-                    let mut hw_args = args.to_vec();
                     hw_args[2] = uv;
                     let normalized = StaticSamplerState { coordinates: SamplerCoordinates::Normalized, ..sampler_state };
                     ctx.sampler_states.insert(samp, normalized);
@@ -865,6 +867,22 @@ fn nclamp_float(ctx: &mut Ctx, x: Word, lo: Word, hi: Word, out: &mut Vec<Instru
     clamped
 }
 
+/// The call's arguments with level 0 asked for by name. A fragment sample with no level is an implicit-LOD sample in SPIR-V:
+/// the hardware would pick a mip level from the uv derivatives, while a Metal pixel-coordinate sample always reads level 0.
+/// The VkSampler behind a pixel sampler is created with linear mips and no LOD clamp, so MetalFX's MFX_NORMALIZE
+/// (full-screen, implicit) blended mip levels and the whole colour chain after it came out wrong. None when the call has no
+/// place for a level.
+fn level_zero_args(ctx: &mut Ctx, args: &[Word]) -> Option<Vec<Word>> {
+    let slot = sample_level_slot(ctx, false, args)?;
+    let mut with_level = args.to_vec();
+    if classify_sample_level(ctx, false, args).is_none() {
+        let bool_ty = ctx.ty_bool();
+        with_level[slot - 1] = ctx.const_bool_of(bool_ty, true);
+        with_level[slot] = ctx.const_float(0.0);
+    }
+    Some(with_level)
+}
+
 /// The normalized coordinate for a pixel-coordinate linear sample the hardware filter can take as is: a 2D float2
 /// coordinate, clamp-to-edge on both axes, no mip filter, level 0 (or none) and no offset. The emulation below fetches
 /// four texels and blends them per sample, which ran 2.2x slower than the hardware filter for MPS's Gaussian blur on
@@ -881,7 +899,15 @@ fn pixel_linear_hw_coord(
     // recognition then read 45 words of a hard page where the exact blend, and the same models without the GPU, read 51
     // (G15 5530, 16/12: swapping only the six shaders this touches moved the result both ways). The 2.2x above is
     // NVIDIA's; the same OCR run showed no clear difference here. NVMTL_PIXEL_HW_FILTER=1 turns the hardware filter on.
-    if std::env::var_os("NVMTL_PIXEL_HW_FILTER").is_none() {
+    // A fragment shader draws a picture, and there the hardware filter is the default: it is what every normalized sample
+    // of the screen goes through, a copy at the picture's own size lands on the texels and comes out the same, and
+    // CoreDisplay's TextureCopy cost 3.9 times a plain read on the G15's UHD. NVMTL_PIXEL_EXACT=1 keeps the blend there.
+    let hardware = if ctx.stage == Stage::Fragment {
+        std::env::var_os("NVMTL_PIXEL_EXACT").is_none()
+    } else {
+        std::env::var_os("NVMTL_PIXEL_HW_FILTER").is_some()
+    };
+    if !hardware {
         return None;
     }
     if sampler_state.address_mode_s != SamplerAddressMode::ClampToEdge
@@ -895,11 +921,7 @@ fn pixel_linear_hw_coord(
         return None;
     }
     match classify_sample_level(ctx, false, args) {
-        // A fragment sample with no level is an implicit-LOD sample in SPIR-V: the hardware would pick a mip level from
-        // the uv derivatives, while a Metal pixel-coordinate sample always reads level 0. The VkSampler behind a pixel
-        // sampler is created with linear mips and no LOD clamp, so MetalFX's MFX_NORMALIZE (full-screen, implicit)
-        // blended mip levels and the whole colour chain after it came out wrong. Compute has no implicit LOD.
-        None if ctx.stage == Stage::Fragment => return None,
+        // No level: compute has no implicit LOD, and a fragment sample is given level 0 by level_zero_args().
         None => {}
         Some(SampleLevel::Explicit(lod)) if float_operand_is_constant_zero(ctx, lod) => {}
         _ => return None,

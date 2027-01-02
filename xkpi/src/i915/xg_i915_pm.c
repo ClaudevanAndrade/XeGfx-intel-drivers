@@ -31,9 +31,11 @@
 #include "i915_reg.h"
 #include "intel_clock_gating.h"
 #include "intel_uncore.h"
+#include "intel_wakeref.h"
 
 #include "xg_i915.h"
 #include "xg_pm.h"
+#include "xg_revive.h"
 #include "xg_vblank.h"
 
 #define XG_RPM_DOWN	(-(1 << 30))	/* added to the users while the GPU is down */
@@ -46,6 +48,7 @@ static atomic_t xg_exec_in = ATOMIC_INIT(0);
 static int xg_exec_closed;
 static struct task_struct *xg_pm_owner;	/* the thread taking the GPU down or up passes both gates */
 static bool xg_pm_is_down;
+static bool xg_pm_gone;	/* the registers did not answer after a sleep: nothing here can bring it back */
 
 struct xg_pte_save {
 	u64 start;	/* first page of the range */
@@ -57,7 +60,7 @@ static unsigned int xg_pte_ranges;
 static u64 xg_pte_pages;
 
 static struct {
-	unsigned int downs, ups, refused, lost, wedged;
+	unsigned int downs, ups, refused, lost, wedged, revived, unrevived;
 	int err;
 	unsigned int down_ms, up_ms, alive_ms, ranges, changed;
 	unsigned long long pages;
@@ -258,6 +261,37 @@ xg_pm_quiet(struct drm_i915_private *i915)
 	return (0);
 }
 
+/* i915_gem_suspend(), with a limit. Its last step waits for the engines to park for as long as it takes
+ * (intel_gt_pm_wait_for_idle), and a reference that never goes away, as one lost with a reset, then held the sleep until
+ * macOS panicked after 180 s (issue 44). Here such a GPU stays up instead. */
+static int
+xg_pm_park(struct drm_i915_private *i915)
+{
+	struct intel_gt *gt;
+	unsigned long end;
+	unsigned int id;
+
+	intel_wakeref_auto(&i915->runtime_pm.userfault_wakeref, 0);
+	rcu_barrier();
+	flush_workqueue(i915->wq);
+	for_each_gt(gt, i915, id)
+		intel_gt_bind_context_set_unready(gt);
+	for_each_gt(gt, i915, id) {
+		end = jiffies + XG_IDLE_WAIT;
+		while (intel_gt_pm_is_awake(gt)) {
+			if (time_after(jiffies, end)) {
+				printf("xegfx: sleep: GT%u does not park, somebody still holds it awake\n", id);
+				return (-ETIME);
+			}
+			intel_gt_retire_requests(gt);
+			usleep_range(500, 1000);
+		}
+		intel_wakeref_unlock_wait(&gt->wakeref);	/* the park itself, on its worker */
+	}
+	i915_gem_drain_freed_objects(i915);
+	return (0);
+}
+
 int
 xg_i915_pm_suspend(int reset)
 {
@@ -279,14 +313,18 @@ xg_i915_pm_suspend(int reset)
 	for_each_gt(gt, i915, id)
 		if (atomic_read(&gt->user_wakeref))
 			goto refuse;	/* xegfx.gtawake holds the GPU awake for good */
-	for_each_gt(gt, i915, id)
-		if (intel_gt_is_wedged(gt)) {
-			err = -EIO;	/* nothing left to save; the way up would hide a dead GPU */
-			goto refuse;
-		}
+	/* one that i915 gave up on goes down like any other: the way up starts it again (gt_sanitize), as in Linux */
+	if (xg_pm_gone) {
+		err = -EIO;
+		goto refuse;
+	}
 	if ((err = xg_pm_quiet(i915)) != 0)
 		goto refuse;
-	i915_gem_suspend(i915);
+	if ((err = xg_pm_park(i915)) != 0) {
+		for_each_gt(gt, i915, id)
+			intel_gt_bind_context_set_ready(gt);
+		goto refuse;
+	}
 
 	/* the last references go with the park of the engines, from a worker */
 	err = -EBUSY;
@@ -379,6 +417,7 @@ xg_i915_pm_resume(void)
 		printf("xegfx: sleep: the GPU does not answer after the sleep\n");
 		for_each_gt(gt, i915, id)
 			set_bit(I915_WEDGED, &gt->reset.flags);
+		xg_pm_gone = true;
 		xg_pm_st.lost++;
 		err = -ENXIO;
 		goto up;
@@ -410,10 +449,119 @@ up:
 	xg_pm_st.up_ms = (unsigned int)ktime_ms_delta(ktime_get(), t0);
 	printf("xegfx: sleep: GPU down in %u ms, up in %u ms (answered after %u), %u of %u GGTT ranges written back, result %d\n",
 	    xg_pm_st.down_ms, xg_pm_st.up_ms, xg_pm_st.alive_ms, xg_pm_st.changed, xg_pm_st.ranges, err);
+	if (err == -EIO)
+		xg_revive_kick();
 out:
 	mutex_unlock(&xg_pm_lock);
 	pci_dev_put(pdev);
 	return (err);
+}
+
+/* --- a GPU that i915 gave up on --- */
+
+/* When a full reset fails, i915 marks the GPU as wedged, and from then on every submission and every new context gets -EIO.
+ * WindowServer dies of it, and the next one finds no Metal device ("Failed to create MetalDevice"), so the screen stays black
+ * until a restart. i915's next full reset would clear the mark and start the firmware again, but nothing asks for one: this
+ * does, when somebody is refused. */
+int xg_revive_max = 3;		/* debug.xegfx_revive, xegfxrevive=N: tries in ten minutes, 0 = never */
+static struct xg_revive xg_rv;
+static struct delayed_work xg_rv_work;
+static DEFINE_MUTEX(xg_rv_lock);
+static bool xg_rv_ready;
+static atomic_t xg_rv_pending = ATOMIC_INIT(0);
+
+static void
+xg_revive_worker(struct work_struct *work)
+{
+	struct drm_i915_private *i915;
+	struct pci_dev *pdev;
+	struct intel_gt *gt;
+	unsigned int id;
+	bool tried = false, dead = false;
+
+	if ((i915 = xg_pm_i915(&pdev)) == NULL) {
+		atomic_set(&xg_rv_pending, 0);
+		return;
+	}
+	mutex_lock(&xg_pm_lock);	/* not in the middle of a sleep, which does it by itself */
+	if (!xg_pm_is_down && !xg_pm_gone)
+		for_each_gt(gt, i915, id)
+			if (intel_gt_is_wedged(gt)) {
+				tried = true;
+				intel_gt_handle_error(gt, ALL_ENGINES, 0, "another try at a GPU that was given up");
+				if (intel_gt_is_wedged(gt))
+					dead = true;
+			}
+	if (dead)
+		xg_pm_st.unrevived++;
+	else if (tried)
+		xg_pm_st.revived++;
+	mutex_unlock(&xg_pm_lock);
+	pci_dev_put(pdev);
+	if (tried)
+		printf("xegfx: the GPU had been given up: %s\n", dead ? "it did not start again" : "it runs again");
+	atomic_set(&xg_rv_pending, 0);
+	if (dead)
+		xg_revive_kick();
+}
+
+/* a program that hung gets -EIO too, with the GPU in order: only one that is given up counts as a try */
+static bool
+xg_revive_needed(void)
+{
+	struct drm_i915_private *i915;
+	struct pci_dev *pdev;
+	struct intel_gt *gt;
+	unsigned int id;
+	bool yes = false;
+
+	if ((i915 = xg_pm_i915(&pdev)) == NULL)
+		return (false);
+	for_each_gt(gt, i915, id)
+		if (intel_gt_is_wedged(gt))
+			yes = true;
+	pci_dev_put(pdev);
+	return (yes);
+}
+
+void
+xg_revive_kick(void)
+{
+	const int max = READ_ONCE(xg_revive_max);
+	long ms;
+
+	if (max <= 0 || atomic_read(&xg_rv_pending) != 0 || READ_ONCE(xg_pm_gone) || !xg_revive_needed() ||
+	    atomic_cmpxchg(&xg_rv_pending, 0, 1) != 0)
+		return;
+	mutex_lock(&xg_rv_lock);
+	if (!xg_rv_ready) {
+		INIT_DELAYED_WORK(&xg_rv_work, xg_revive_worker);
+		xg_rv_ready = true;
+	}
+	ms = xg_revive_next(&xg_rv, ktime_to_ms(ktime_get()), (unsigned int)max);
+	mutex_unlock(&xg_rv_lock);
+	if (ms < 0)
+		atomic_set(&xg_rv_pending, 0);
+	else
+		queue_delayed_work(system_unbound_wq, &xg_rv_work, msecs_to_jiffies((unsigned int)ms));
+}
+
+/* for a test: give the GPU up on purpose, as after a failed reset. Whoever draws at that moment loses its device */
+int
+xg_i915_wedge(void)
+{
+	struct drm_i915_private *i915;
+	struct pci_dev *pdev;
+	struct intel_gt *gt;
+	unsigned int id;
+
+	if ((i915 = xg_pm_i915(&pdev)) == NULL)
+		return (-ENODEV);
+	for_each_gt(gt, i915, id)
+		intel_gt_set_wedged(gt);
+	pci_dev_put(pdev);
+	xg_revive_kick();
+	return (0);
 }
 
 int
@@ -426,8 +574,8 @@ int
 xg_i915_pm_info(char *buf, unsigned long len)
 {
 	return (snprintf(buf, len, "%s | downs %u ups %u refused %u lost %u wedged %u last %d | down %u ms up %u ms answered %u ms | "
-	    "ggtt ranges %u pages %llu written back %u | users %d in exec %d",
+	    "ggtt ranges %u pages %llu written back %u | users %d in exec %d | given up: back %u not back %u",
 	    READ_ONCE(xg_pm_is_down) ? "down" : "up", xg_pm_st.downs, xg_pm_st.ups, xg_pm_st.refused, xg_pm_st.lost, xg_pm_st.wedged,
 	    xg_pm_st.err, xg_pm_st.down_ms, xg_pm_st.up_ms, xg_pm_st.alive_ms, xg_pm_st.ranges, xg_pm_st.pages, xg_pm_st.changed,
-	    atomic_read(&xg_rpm_users), atomic_read(&xg_exec_in)));
+	    atomic_read(&xg_rpm_users), atomic_read(&xg_exec_in), xg_pm_st.revived, xg_pm_st.unrevived));
 }

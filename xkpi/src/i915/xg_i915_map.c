@@ -3,7 +3,8 @@
  * XeGfx: mmap of GEM objects for a kext. XNU does not let a kext implement mmap(2) on a device node, so userspace
  * maps through two ioctls on the DRM node instead, with the layout and numbers of NullMoth's Darwin libdrm patch
  * (userland/patches/libdrm-macos.patch), which then works unchanged. The lookup follows i915_gem_mmap(); the
- * object's pages stay pinned for as long as the mapping lives, because nothing here can revoke a mapping.
+ * object's pages stay pinned for as long as the mapping lives, because nothing here can revoke a mapping. A process can
+ * also hand the memory on and end first (issue 32): then they stay pinned until the last one who has it lets go.
  * <wtl> project: xegfx | author: watchthelight </wtl>
  */
 #include <linux/list.h>
@@ -11,6 +12,7 @@
 #include <linux/mutex.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 
 #include <drm/drm_file.h>
 #include <drm/drm_vma_manager.h>
@@ -49,18 +51,68 @@ struct xg_map {
 };
 
 static LIST_HEAD(xg_maps);
+static LIST_HEAD(xg_left);	/* mappings that ended while somebody else still had their memory; looked at once a second */
 static DEFINE_MUTEX(xg_maps_lock);
+static struct delayed_work xg_left_work;
+#define XG_LEFT_PERIOD	HZ
 
 extern int (*xg_fd_map_ioctl)(void *lfile, void *key, unsigned long cmd, void *data);
 extern void (*xg_fd_map_close)(void *key);
 
 static void
-xg_map_free(struct xg_map *m)
+xg_map_put(struct xg_map *m)
 {
 	xg_vm_x_release(m->xm);
 	i915_gem_object_unpin_pages(m->obj);
 	i915_gem_object_put(m->obj);
 	kfree(m);
+}
+
+/* the mapping is off every list; the process may be gone already */
+static void
+xg_map_free(struct xg_map *m)
+{
+	const int others = xg_vm_x_copies(m->xm);
+	const u64 size = m->size;	/* once on the list, m is the worker's */
+	u64 n;
+
+	if (others == 0) {
+		xg_map_put(m);
+		return;
+	}
+	mutex_lock(&xg_maps_lock);
+	list_add_tail(&m->link, &xg_left);
+	xg_vm_left_n++;
+	xg_vm_left_bytes += size;
+	n = ++xg_vm_left_made;
+	mutex_unlock(&xg_maps_lock);
+	if (n <= 8 || (n & 0xff) == 0)
+		printk("xegfx: map: %llu KB still in use by another process (%d, #%llu): kept until it lets go\n",
+		    (unsigned long long)size >> 10, others, (unsigned long long)n);
+	schedule_delayed_work(&xg_left_work, XG_LEFT_PERIOD);
+}
+
+static void
+xg_left_worker(struct work_struct *work)
+{
+	struct xg_map *m, *t;
+	LIST_HEAD(done);
+	bool more;
+
+	mutex_lock(&xg_maps_lock);
+	list_for_each_entry_safe(m, t, &xg_left, link)
+		if (xg_vm_x_copies(m->xm) == 0) {
+			list_move(&m->link, &done);
+			xg_vm_left_n--;
+			xg_vm_left_bytes -= m->size;
+			xg_vm_left_back++;
+		}
+	more = !list_empty(&xg_left);
+	mutex_unlock(&xg_maps_lock);
+	list_for_each_entry_safe(m, t, &done, link)
+		xg_map_put(m);
+	if (more)
+		schedule_delayed_work(&xg_left_work, XG_LEFT_PERIOD);
 }
 
 /* physical ranges for [skip, skip + size) of the object's pages, neighbours merged */
@@ -285,6 +337,8 @@ xg_map_close(void *key)
 void
 xg_i915_map_init(void)
 {
+	INIT_DELAYED_WORK(&xg_left_work, xg_left_worker);
+	xg_vm_x_copies_init();
 	xg_fd_map_close = xg_map_close;
 	xg_fd_map_ioctl = xg_map_ioctl;
 }

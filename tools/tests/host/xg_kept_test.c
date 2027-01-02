@@ -25,6 +25,9 @@ typedef unsigned int u_int; typedef unsigned long u_long; typedef uint64_t vm_pa
 #define XG_RUN_PAGES 1
 #define XG_RUN_FICT 3
 #define XG_RUN_USER 4
+#define XG_RUN_PART 5
+#define xg_vm_loose_remove(r, n) panic("a loose chunk")
+#define xg_tr_put(r) false	/* xg_vmtrace.h has its own test */
 #define XG_KM_PAGES 4
 #define XG_KM_PMAP 5
 #define XG_PG_RUN_FREE 0
@@ -56,7 +59,7 @@ enum { X_MAP = 1, X_HOLD, X_RUN };
 struct xmem { int what; u_long page, n; const unsigned long long *pa; };
 typedef struct xmem *xg_vm_xmem_t;
 struct xg_vm_hold { xg_vm_xmem_t xm; volatile u_int refs; };
-struct xg_vm_run { uint64_t pa; u_long npages; volatile u_long nlive; int kind; xg_vm_xmem_t xm; char *kva; struct xg_vm_hold *hold; struct xg_vm_slab *slab; struct xg_vm_run *pnext; struct vm_page pages[]; };
+struct xg_vm_run { uint64_t pa; u_long npages; volatile u_long nlive; int kind; xg_vm_xmem_t xm; char *kva; union { struct xg_vm_hold *hold; struct xg_vm_run *part, *whole; }; struct xg_vm_slab *slab; struct xg_vm_run *pnext; struct vm_page pages[]; };
 struct xg_vm_kmap { uint64_t kva; vm_size_t size; int kind; vm_paddr_t pa; xg_vm_xmem_t xm; struct xg_vm_run *run; vm_paddr_t *pas; void *subs; };
 static void *xmalloc(size_t n) { __atomic_fetch_add(&live, 1, __ATOMIC_RELAXED); return calloc(1, n); }
 static void xfree(void *p) { if (p) __atomic_fetch_sub(&live, 1, __ATOMIC_RELAXED); free(p); }
@@ -101,6 +104,8 @@ static int kins(struct xg_vm_kmap *k) { if (nomem && rand() % 4 == 0) return 12;
 static struct xg_vm_kmap *xg_vm_kmap_take(vm_offset_t kva, int kind) { (void)kva; (void)kind; return NULL; }
 static void xg_vm_page_init(vm_page_t m, uint64_t pa, int ma) { (void)ma; m->phys_addr = pa; }
 static volatile u_long xg_vm_npages; static void xg_vm_init(void) {}
+#define XG_LOOSE_HELPERS_ONLY
+#include "../../../shim/include/xg_loose.h"
 #include "real.c"
 
 static void drop(vm_page_t m) {

@@ -144,7 +144,7 @@ fn apply_tg(mut o: metal2vulkan::passes::TransformOptions) -> metal2vulkan::pass
 
 fn formatless_options(ll: &str, st: Stage, caps: u32) -> Option<metal2vulkan::passes::TransformOptions> {
     use metal2vulkan::reflect::{ResourceAccess as A, ResourceKind as K};
-    let refl = metal2vulkan::reflect_sanitized(ll, st, metal2vulkan::passes::TransformOptions::default()).ok()?;
+    let refl = metal2vulkan::reflect_sanitized_without_address_table(ll, st, metal2vulkan::passes::TransformOptions::default()).ok()?;
     let mut idx: Vec<usize> = refl.bindings.iter().filter(|b| {
         (b.kind == K::StorageImage || (matches!(b.kind, K::TextureArray | K::EmbeddedArgBufferTexture) && b.access == Some(A::Storage)))
             && b.texture_shape.as_ref().is_some_and(|t| matches!(t.component, metal2vulkan::meta::TextureComponent::Float))
@@ -763,7 +763,7 @@ pub extern "C" fn nvmtl_reflect(
         Ok("vertex") => Stage::Vertex, Ok("fragment") => Stage::Fragment, Ok("kernel") => Stage::Kernel,
         _ => { set_err("stage must be vertex|fragment|kernel"); return -1; }
     };
-    let refl = match metal2vulkan::reflect_sanitized(ll, st, metal2vulkan::passes::TransformOptions::default()) {
+    let refl = match metal2vulkan::reflect_sanitized_without_address_table(ll, st, metal2vulkan::passes::TransformOptions::default()) {
         Ok(r) => r,
         Err(e) => { set_err(&e); return -1; }
     };
@@ -808,7 +808,7 @@ pub extern "C" fn nvmtl_reflect_fc(
         Ok(v) => v,
         Err(e) => { set_err(&format!("AIR specialization: {e}")); return -1; }
     };
-    let refl = match metal2vulkan::reflect_sanitized(specialized.as_ref(), st, metal2vulkan::passes::TransformOptions::default()) {
+    let refl = match metal2vulkan::reflect_sanitized_without_address_table(specialized.as_ref(), st, metal2vulkan::passes::TransformOptions::default()) {
         Ok(r) => r,
         Err(e) => { set_err(&e); return -1; }
     };
@@ -988,7 +988,7 @@ pub unsafe extern "C" fn nvmtl_translate_samplers(
         let values:Vec<_>=constants.into_iter().collect();
         let specialized=metal2vulkan::specialize_air_function_constants(ll,&values)?;
         let ll=specialized.as_ref();
-        let reflection=metal2vulkan::reflect_sanitized(ll,st,metal2vulkan::passes::TransformOptions::default())?;
+        let reflection=metal2vulkan::reflect_sanitized_without_address_table(ll,st,metal2vulkan::passes::TransformOptions::default())?;
         let states:std::collections::BTreeMap<u32,metal2vulkan::reflect::RuntimeSamplerState>=serde_json::from_value(j["samplers"].clone()).map_err(|e|e.to_string())?;
         let mut opts=formatless_options(ll,st,CAPS.load(Ordering::Relaxed)).unwrap_or_default();
         let a8=j["a8_targets"].as_u64().unwrap_or(0) as u32;   // Metal A8Unorm colour attachments, bit per location

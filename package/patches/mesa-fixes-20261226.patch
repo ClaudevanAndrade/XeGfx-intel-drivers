@@ -1,0 +1,213 @@
+Two Mesa fixes from the 26.3 branch, for fragment shaders that read point_coord or primitive_id.
+
+- 0672281a595 (main 3a260ae6d33, Lionel Landwerlin): with more than 16 fragment inputs point_coord got no slot and the compiler
+  read outside its tables, which ends the app when it makes the pipeline (SIGSEGV in brw_instruction_scheduler::calculate_deps);
+  and once a pipeline used point_coord, the first input of the points drawn after it, without point_coord, was overwritten.
+- 711d016b5c2 (main b674f36ca59, Caio Oliveira): the same missing slot for primitive_id.
+
+Tests: g15/medir/pontos.m, g15/medir/webgl-pontos.m.
+
+diff --git a/src/intel/compiler/brw/brw_compile_fs.cpp b/src/intel/compiler/brw/brw_compile_fs.cpp
+index 0fc6c1eb..9d17c7ef 100644
+--- a/src/intel/compiler/brw/brw_compile_fs.cpp
++++ b/src/intel/compiler/brw/brw_compile_fs.cpp
+@@ -376,7 +376,12 @@ calculate_urb_setup(const struct intel_device_info *devinfo,
+    uint32_t per_primitive_stride = 0, first_read_offset = UINT32_MAX;
+ 
+    if (mue_map != NULL) {
+-      memcpy(&vue_map, &mue_map->vue_map, sizeof(vue_map));
++      brw_compute_vue_map(devinfo, &vue_map,
++                          mue_map->vue_map.slots_valid |
++                          (inputs_read & BRW_FS_ONLY_VARYING_INPUT_MASK),
++                          key->base.vue_layout,
++                          mue_map->vue_map.num_pos_slots);
++
+       memcpy(per_primitive_offsets,
+              mue_map->per_primitive_offsets,
+              sizeof(mue_map->per_primitive_offsets));
+@@ -396,7 +401,11 @@ calculate_urb_setup(const struct intel_device_info *devinfo,
+       }
+    } else {
+       if (prev_stage_vue_map) {
+-         memcpy(&vue_map, prev_stage_vue_map, sizeof(vue_map));
++         brw_compute_vue_map(devinfo, &vue_map,
++                             prev_stage_vue_map->slots_valid |
++                             (inputs_read & BRW_FS_ONLY_VARYING_INPUT_MASK),
++                             key->base.vue_layout,
++                             prev_stage_vue_map->num_pos_slots);
+       } else {
+          brw_compute_vue_map(devinfo, &vue_map, inputs_read,
+                              key->base.vue_layout, 1 /* pos_slots */);
+diff --git a/src/intel/compiler/brw/brw_compiler.h b/src/intel/compiler/brw/brw_compiler.h
+index a9d4309b..a8835507 100644
+--- a/src/intel/compiler/brw/brw_compiler.h
++++ b/src/intel/compiler/brw/brw_compiler.h
+@@ -887,6 +887,9 @@ struct brw_bs_prog_data {
+    (BITFIELD64_RANGE(0, VARYING_SLOT_MAX) & \
+     ~VARYING_BIT_POS & ~VARYING_BIT_FACE)
+ 
++#define BRW_FS_ONLY_VARYING_INPUT_MASK \
++   (VARYING_BIT_FACE | VARYING_BIT_PNTC | VARYING_BIT_PRIMITIVE_ID)
++
+ void brw_print_vue_map(FILE *fp, const struct intel_vue_map *vue_map,
+                        mesa_shader_stage stage);
+ 
+diff --git a/src/intel/compiler/brw/brw_vue_map.c b/src/intel/compiler/brw/brw_vue_map.c
+index d96559ec..15fb2ab6 100644
+--- a/src/intel/compiler/brw/brw_vue_map.c
++++ b/src/intel/compiler/brw/brw_vue_map.c
+@@ -205,6 +205,9 @@ brw_compute_vue_map(const struct intel_device_info *devinfo,
+     */
+    slot += slot % 2;
+ 
++   /* Leave those for the end */
++   const uint64_t delayed_varyings = VARYING_BIT_PNTC | VARYING_BIT_PRIMITIVE_ID;
++
+    /* The hardware doesn't care about the rest of the vertex outputs, so we
+     * can assign them however we like.  For normal programs, we simply assign
+     * them contiguously.
+@@ -216,7 +219,9 @@ brw_compute_vue_map(const struct intel_device_info *devinfo,
+     */
+    if (layout != INTEL_VUE_LAYOUT_SEPARATE_MESH) {
+       vue_map->builtins_slot_offset = slot;
+-      const uint64_t builtins = slots_valid & BITFIELD64_MASK(VARYING_SLOT_VAR0);
++      const uint64_t builtins = slots_valid &
++         BITFIELD64_MASK(VARYING_SLOT_VAR0) &
++         ~delayed_varyings;
+       u_foreach_bit64(varying, builtins) {
+          /* Already assigned above? */
+          if (vue_map->varying_to_slot[varying] != -1)
+@@ -230,7 +235,8 @@ brw_compute_vue_map(const struct intel_device_info *devinfo,
+       (layout != INTEL_VUE_LAYOUT_FIXED ?
+        BITFIELD64_MASK(util_last_bit64(slots_valid)) :
+        slots_valid) &
+-      ~BITFIELD64_MASK(VARYING_SLOT_VAR0);
++      ~BITFIELD64_MASK(VARYING_SLOT_VAR0) &
++      ~delayed_varyings;
+    u_foreach_bit64(varying, generics) {
+       if (layout != INTEL_VUE_LAYOUT_FIXED) {
+          slot = first_generic_slot + varying - VARYING_SLOT_VAR0;
+@@ -240,7 +246,9 @@ brw_compute_vue_map(const struct intel_device_info *devinfo,
+ 
+    if (layout == INTEL_VUE_LAYOUT_SEPARATE_MESH) {
+       vue_map->builtins_slot_offset = slot;
+-      const uint64_t builtins = slots_valid & BITFIELD64_MASK(VARYING_SLOT_VAR0);
++      const uint64_t builtins = slots_valid &
++         BITFIELD64_MASK(VARYING_SLOT_VAR0) &
++         ~delayed_varyings;
+       u_foreach_bit64(varying, builtins) {
+          /* Already assigned above? */
+          if (vue_map->varying_to_slot[varying] != -1)
+@@ -249,6 +257,36 @@ brw_compute_vue_map(const struct intel_device_info *devinfo,
+       }
+    }
+ 
++   /* PrimitiveID may be written by GS or generated by HW via SBE override.
++    * Place it after the regular varyings so adding it for FS doesn't shift
++    * slots from the previous stage, and before PointCoord so GS and FS agree
++    * on its slot when both are used.
++    */
++   if (slots_valid & VARYING_BIT_PRIMITIVE_ID)
++      assign_vue_slot(vue_map, VARYING_SLOT_PRIMITIVE_ID, slot++);
++
++   /* PointCoord is not a value written by the previous stage, it's generated
++    * by HW. We defer allocating a slot in the builtins and instead place at
++    * the end. SBE configuration will make the HW write the value at this
++    * location.
++    */
++   if (slots_valid & VARYING_BIT_PNTC) {
++      /* For non fixed layouts, try to put PointCoord in an unused slot if
++       * there is one available.
++       */
++      if (layout != INTEL_VUE_LAYOUT_FIXED) {
++         for (int i = first_generic_slot; i < slot; i++) {
++            if (vue_map->slot_to_varying[i] == -1) {
++               assign_vue_slot(vue_map, VARYING_SLOT_PNTC, i);
++               break;
++            }
++         }
++      }
++      /* Otherwise put it at the end */
++      if (vue_map->varying_to_slot[VARYING_SLOT_PNTC] == -1)
++         assign_vue_slot(vue_map, VARYING_SLOT_PNTC, slot++);
++   }
++
+    assert(vue_map->varying_to_slot[VARYING_SLOT_PSIZ] == 0);
+    vue_map->varying_to_slot[VARYING_SLOT_PRIMITIVE_SHADING_RATE] = 0;
+    vue_map->varying_to_slot[VARYING_SLOT_LAYER] = 0;
+diff --git a/src/intel/compiler/jay/jay_prog_data.c b/src/intel/compiler/jay/jay_prog_data.c
+index c0f3eb31..36ff4aed 100644
+--- a/src/intel/compiler/jay/jay_prog_data.c
++++ b/src/intel/compiler/jay/jay_prog_data.c
+@@ -204,7 +204,12 @@ calculate_urb_setup(const struct intel_device_info *devinfo,
+    uint32_t per_primitive_stride = 0, first_read_offset = UINT32_MAX;
+ 
+    if (mue_map != NULL) {
+-      memcpy(&vue_map, &mue_map->vue_map, sizeof(vue_map));
++      brw_compute_vue_map(devinfo, &vue_map,
++                          mue_map->vue_map.slots_valid |
++                          (inputs_read & BRW_FS_ONLY_VARYING_INPUT_MASK),
++                          key->base.vue_layout,
++                          mue_map->vue_map.num_pos_slots);
++
+       memcpy(per_primitive_offsets, mue_map->per_primitive_offsets,
+              sizeof(mue_map->per_primitive_offsets));
+ 
+diff --git a/src/intel/vulkan/genX_gfx_state.c b/src/intel/vulkan/genX_gfx_state.c
+index 043f2dfa..a10226f6 100644
+--- a/src/intel/vulkan/genX_gfx_state.c
++++ b/src/intel/vulkan/genX_gfx_state.c
+@@ -939,22 +939,23 @@ update_sbe(struct anv_gfx_dynamic_state *hw_state,
+    SET(SBE, sbe.ConstantInterpolationEnable, flat_inputs);
+    SET(SBE, sbe.VertexAttributesBypass, fs_prog_data->vertex_attributes_bypass);
+ 
+-   if (mesh_prog_data == NULL) {
+-      for (uint8_t idx = 0; idx < fs_prog_data->urb_setup_attribs_count; idx++) {
+-         gl_varying_slot attr = fs_prog_data->urb_setup_attribs[idx];
+-         int input_index = fs_prog_data->urb_setup[attr];
++   uint32_t point_sprite_enable = 0;
++   for (uint8_t idx = 0; idx < fs_prog_data->urb_setup_attribs_count; idx++) {
++      gl_varying_slot attr = fs_prog_data->urb_setup_attribs[idx];
++      int input_index = fs_prog_data->urb_setup[attr];
+ 
+-         assert(0 <= input_index);
++      assert(0 <= input_index);
+ 
+-         if (attr == VARYING_SLOT_PNTC) {
+-            SET(SBE, sbe.PointSpriteTextureCoordinateEnable, 1 << input_index);
+-            continue;
+-         }
++      if (attr == VARYING_SLOT_PNTC) {
++         point_sprite_enable |= BITFIELD_BIT(input_index);
++         continue;
++      }
+ 
+-         const int slot = vue_map->varying_to_slot[attr];
+-         if (slot == -1)
+-            continue;
++      const int slot = vue_map->varying_to_slot[attr];
++      if (slot == -1)
++         continue;
+ 
++      if (mesh_prog_data == NULL) {
+          /* We have to subtract two slots to account for the URB entry output
+           * read offset in the VS and GS stages.
+           */
+@@ -973,10 +974,16 @@ update_sbe(struct anv_gfx_dynamic_state *hw_state,
+             assert(source_attr == input_index);
+          }
+       }
+-
++   }
++   /* Only update the 3DSTATE_SBE vertex URB read offset/length if we're in
++    * non mesh pipeline because mesh has that value in the 3DSTATE_SBE_MESH
++    * instruction.
++    */
++   if (mesh_prog_data == NULL) {
+       SET(SBE, sbe.VertexURBEntryReadOffset, vertex_read_offset);
+       SET(SBE, sbe.VertexURBEntryReadLength, vertex_read_length);
+    }
++   SET(SBE, sbe.PointSpriteTextureCoordinateEnable, point_sprite_enable);
+ 
+    /* Ask the hardware to supply PrimitiveID if the fragment shader reads it
+     * but a previous stage didn't write one.

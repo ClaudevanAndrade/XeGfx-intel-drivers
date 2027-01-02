@@ -2,11 +2,13 @@
 // VTDecompressionSession, one MD5 per picture (cropped NV12 / P010 planes) keyed by presentation time.
 //   xevtmovtest <movie> ref <out.md5>   Apple's decoder (ours not registered; software if Apple has no hardware one)
 //   xevtmovtest <movie> ours <out.md5>  the MD5s of ours (to compare two builds or two switches)
+// XEVT_PLUGIN=1: the installed decoder, registered by the Metal plugin (a Metal device is made first), instead of the one built in here.
 //   LIMIT=<n> stops after n samples; NOMD5=1 leaves the pictures alone and prints the CPU time per picture
 //   xevtmovtest <movie> <ref.md5>       with the XeGfx decoders registered (vt/xevt.c): every picture must match
 #import <AVFoundation/AVFoundation.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <VideoToolbox/VideoToolbox.h>
+#include <dlfcn.h>
 #include <stdio.h>
 #include <time.h>
 #include <sys/resource.h>
@@ -62,7 +64,8 @@ int main(int argc, char **argv)
         CFNumberRef bpc = CMFormatDescriptionGetExtension(fmt, CFSTR("BitsPerComponent"));
         int depth = 8; if (bpc) CFNumberGetValue(bpc, kCFNumberIntType, &depth);
         printf("%c%c%c%c %dx%d, %d-bit\n", cc >> 24, (cc >> 16) & 255, (cc >> 8) & 255, cc & 255, dim.width, dim.height, depth);
-        if (!mkref && NMXVT_Register(5000)) { fprintf(stderr, "register failed\n"); return 1; }
+        if (getenv("XEVT_PLUGIN")) { void *m = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_NOW); id (*mk)(void) = (id (*)(void))dlsym(m, "MTLCreateSystemDefaultDevice"); static id dev; dev = mk(); }
+        else if (!mkref && NMXVT_Register(5000)) { fprintf(stderr, "register failed\n"); return 1; }
         OSType pf = depth > 8 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         CFNumberRef npf = CFNumberCreate(NULL, kCFNumberSInt32Type, &pf);
         const void *ak[] = { kCVPixelBufferPixelFormatTypeKey }; const void *av[] = { npf };

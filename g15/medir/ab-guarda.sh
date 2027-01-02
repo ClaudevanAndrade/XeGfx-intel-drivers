@@ -1,10 +1,9 @@
 #!/bin/bash
-# A guarda da memoria solta (debug.xegfx_vm_keep) com e sem, no mesmo boot: 5 Visions rodando e um programa que cria uma imagem 1080p nova por volta.
-# Outra chave no lugar dela: CHAVE=debug.xegfx_aging bash g15/medir/ab-guarda.sh 1   (a vez na fila da GPU)
-#   bash g15/medir/ab-guarda.sh [MB=512] [copias=5] [pares=3]     pede a senha uma vez, so para trocar a chave; ~2 min; no fim a chave volta ao que era
+# Uma chave do kext com e sem, no mesmo boot: 5 Visions rodando e um programa que cria uma imagem 1080p nova por volta.
+#   CHAVE=debug.xegfx_aging bash g15/medir/ab-guarda.sh [valor=1] [copias=5] [pares=3]     pede a senha uma vez, so para trocar a chave; ~2 min; no fim a chave volta ao que era
 # Resultado em out/ab-guarda-<dia-hora>.txt. ENSAIO=1: nao troca nada.
 set -u; cd "$(dirname "$0")/../.." || exit 1
-MB=${1:-512} N=${2:-5} K=${3:-3}; O=${CHAVE:-debug.xegfx_vm_keep}; R=out/ab-${O##*_}-$(date +%d-%H%M%S).txt; pids=() S=${ENSAIO:+1}
+MB=${1:-1} N=${2:-5} K=${3:-3}; O=${CHAVE:?diga qual: CHAVE=debug.xegfx_...}; R=out/ab-${O##*_}-$(date +%d-%H%M%S).txt; pids=() S=${ENSAIO:+1}
 s() { sysctl -n "$1" 2>/dev/null; }
 livre() { memory_pressure -Q 2>/dev/null | awk '/free percentage/ {sub("%","",$NF); print $NF}'; }
 falhas() { echo "$(s debug.xeaccel_iop_fail) $(s debug.xeaccel_iop_xe_async_lost) $(s debug.xeaccel_iop_xe_async_stuck)"; }

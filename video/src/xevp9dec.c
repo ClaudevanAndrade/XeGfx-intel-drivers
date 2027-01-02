@@ -1,6 +1,7 @@
 // xevp9dec.c: VP9 on the Intel video engine through Vulkan Video (see xevp9dec.h). The Vulkan setup follows
 // xeh264dec.c; the session has no parameters object (VP9 has no parameter sets).
 #include "xevp9dec.h"
+#include "../../plugin/xg_env.h"
 #include "xehost.h"
 #include <dlfcn.h>
 #include <stdio.h>
@@ -72,9 +73,9 @@ static int vk_open(XeVp9Vk *v, int profile, unsigned maxW, unsigned maxH)
     const char *dbg = getenv("ANV_DEBUG");   // ANV keeps its video queue behind a debug flag
     if (!dbg || !strstr(dbg, "video-decode")) {
         char b[256]; snprintf(b, sizeof b, "%s%svideo-decode", dbg ? dbg : "", dbg && *dbg ? "," : "");
-        setenv("ANV_DEBUG", b, 1);
+        xg_setenv("ANV_DEBUG", b, 1);
     }
-    if (!getenv("VK_ICD_FILENAMES") && !getenv("VK_DRIVER_FILES")) setenv("VK_ICD_FILENAMES", "/Library/GPUBundles/nvmtl-xe/intel_icd.json", 1);
+    if (!getenv("VK_ICD_FILENAMES") && !getenv("VK_DRIVER_FILES")) xg_setenv("VK_ICD_FILENAMES", "/Library/GPUBundles/nvmtl-xe/intel_icd.json", 1);
     const char *lp = getenv("XEVIDEO_VULKAN") ? getenv("XEVIDEO_VULKAN") : "/Library/GPUBundles/nvmtl-xe/libvulkan.dylib";
     if (!(v->lib = dlopen(lp, RTLD_NOW | RTLD_LOCAL))) { XERR("%s", dlerror()); return -1; }
     v->gipa = (PFN_vkGetInstanceProcAddr)dlsym(v->lib, "vkGetInstanceProcAddr");

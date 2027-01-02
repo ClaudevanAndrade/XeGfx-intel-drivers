@@ -8,6 +8,7 @@
 #ifndef NVMTL_ENV_KNOBS_H
 #define NVMTL_ENV_KNOBS_H
 #include <stdlib.h>
+#include "xg_env.h"
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -75,7 +76,7 @@ static inline int nvmtl_code_path_allowed(const char *path)
 }
 
 /* Unsets every driver knob in envp that is not kept and returns how many it forgot. envp is the process environment,
-   which unsetenv edits, so the names are collected first and removed after. At most 256 are forgotten, as before. */
+   so the names are collected first and removed after. At most 256 are forgotten, as before. */
 static inline unsigned nvmtl_release_forget_env(char **envp)
 {
     if (nvmtl_env_knobs_kept(envp)) return 0;
@@ -85,7 +86,7 @@ static inline unsigned nvmtl_release_forget_env(char **envp)
         const char *eq = strchr(*e, '='); if (!eq) continue;
         names[n] = strndup(*e, (size_t)(eq - *e)); if (names[n]) n++;
     }
-    for (unsigned i = 0; i < n; i++) { unsetenv(names[i]); free(names[i]); }
+    for (unsigned i = 0; i < n; i++) { xg_unsetenv(names[i]); free(names[i]); }
     return n;
 }
 #endif

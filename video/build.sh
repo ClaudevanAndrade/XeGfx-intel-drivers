@@ -9,7 +9,7 @@ xcrun clang $CF -o "$O/xeh264test" tools/xeh264test.c src/xeh264dec.c src/h264pa
 HOST="src/xehost.c -framework CoreFoundation"
 HEVC="src/xehevcdec.c src/hevcparse.c src/xevk.c"
 AV1="src/xeav1dec.c src/av1parse.c"
-VTSRC="vt/xevt.c vt/xevtenc.c src/xeenc.c src/xehost.c src/xeh264dec.c src/h264parse.c src/xevp9dec.c src/vp9parse.c $HEVC $AV1"
+VTSRC="vt/xevt.c vt/xevtenc.c vt/xelowlat.c src/xeenc.c src/xehost.c src/xeh264dec.c src/h264parse.c src/xevp9dec.c src/vp9parse.c $HEVC $AV1"
 FW="-framework IOKit -framework Accelerate -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation"
 # the VideoToolbox decoder, loaded by the Metal plugin's libnmxvt hook (NMXVT_Register)
 xcrun clang $CF -dynamiclib -install_name @rpath/libnmxvt.dylib -o "$O/libnmxvt.dylib" $VTSRC $FW
